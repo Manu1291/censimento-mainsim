@@ -1,5 +1,5 @@
 /* Cache dell'app per l'uso offline in reparto. La versione la imposta tools/versione.py. */
-const VERSIONE = "censimento-v9";
+const VERSIONE = "censimento-v10";
 const FILE = ["./", "index.html", "styles.css", "app.js", "lib/zxing.min.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

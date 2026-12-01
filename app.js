@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 9, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 10, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -352,10 +352,8 @@ function schedaAsset(ms, avviso) {
     <p class="muted">${esc(n.cls || "")}${n.nuovo ? " · nuovo" : ""} · ${dove ? "in " + esc(S.nodi.get(dove).art || S.nodi.get(dove).t) : "nessuna postazione"}<br>${esc(percorso(ms))}</p>
     <label><span>Descrizione</span><input id="f-t" value="${esc(n.t)}"></label>
     <label><span>Seriale</span><div class="field-scan"><input id="f-s" value="${esc(n.s)}" autocapitalize="characters"><button class="btn small" data-act="scan-s" type="button">Scansiona</button></div></label>
-    <div class="row">
-      <label class="grow"><span>Modello</span><input id="f-m" value="${esc(n.m)}"></label>
-      <label class="grow"><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}"></label>
-    </div>
+    <label><span>Modello</span><div class="field-scan"><input id="f-m" value="${esc(n.m)}" autocapitalize="characters"><button class="btn small" data-act="scan-m" type="button">Scansiona</button></div></label>
+    <label><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}"></label>
     <label><span>Stato</span><select id="f-st">${STATI.concat(STATI.includes(n.st) || !n.st ? [] : [n.st]).map((s) => `<option${s === n.st ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
     <div class="actions">
       <button class="btn primary" data-act="salva">Salva modifiche</button>
@@ -366,6 +364,7 @@ function schedaAsset(ms, avviso) {
       <button class="btn" data-act="chiudi">Chiudi</button>
     </div>`, async (act) => {
       if (act === "scan-s") return scanCampo("#f-s", "Leggi il seriale");
+      if (act === "scan-m") return scanCampo("#f-m", "Leggi il modello");
       if (act === "salva") {
         const campi = {};
         for (const [k, sel] of [["t", "#f-t"], ["s", "#f-s"], ["m", "#f-m"], ["pr", "#f-pr"], ["st", "#f-st"]]) {
@@ -527,16 +526,15 @@ function formNuovoAsset(codice) {
     <label><span>Descrizione</span><input id="a-t"></label>
     <label><span>Classe</span><select id="a-cls">${CLASSI_ASSET.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
     <label><span>Seriale</span><div class="field-scan"><input id="a-s" value="${esc(pn ? "" : codice || "")}" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-s">Scansiona</button></div></label>
-    <div class="row">
-      <label class="grow"><span>Modello</span><input id="a-m"></label>
-      <label class="grow"><span>Produttore</span><input id="a-pr"></label>
-    </div>
+    <label><span>Modello</span><div class="field-scan"><input id="a-m" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-m">Scansiona</button></div></label>
+    <label><span>Produttore</span><input id="a-pr"></label>
     <div class="actions">
       <button class="btn primary" data-act="crea">Aggiungi</button>
       <button class="btn" data-act="chiudi">Annulla</button>
     </div>`, async (act) => {
       if (act === "scan-art") return scanCampo("#a-art", "Leggi il codice ART");
       if (act === "scan-s") return scanCampo("#a-s", "Leggi il seriale");
+      if (act === "scan-m") return scanCampo("#a-m", "Leggi il modello");
       if (act !== "crea") { chiudiSheet(); riprendiScanner(); return; }
       const art = $("#a-art").value.trim().toUpperCase(), t = $("#a-t").value.trim();
       if (!t) return toast("Scrivi almeno la descrizione", true);
