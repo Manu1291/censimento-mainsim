@@ -115,7 +115,7 @@ label > span { font-weight: 600; }
 .dati dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .dati .vuoto { color: var(--muted); }
 .asset-azioni { display: flex; gap: 8px; flex-wrap: wrap; }
-.asset-azioni .btn { flex: 1; min-width: 92px; }
+.asset-azioni .btn { flex: 1 1 40%; min-width: 92px; }
 .btn.ok { color: var(--ok); border-color: var(--ok); }
 
 .fab {

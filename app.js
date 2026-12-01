@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 7, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 8, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -108,6 +108,10 @@ function ricostruisci() {
         break;
       case "anomalia_rinviata":
         S.rinviate.add(m.chiave);
+        break;
+      case "dismissione":
+        if (n) { n.st = "Dismesso"; if (m.a) n.prt = m.a; }
+        S.verificati.delete(m.ms); S.mancanti.delete(m.ms);
         break;
     }
   }
@@ -452,6 +456,30 @@ function schedaPostazione(codiceLetto) {
     });
 }
 
+function categoriaDismessi() {
+  for (const n of S.nodi.values()) if (/^ASSET (ROTTAMATI|DISMESSI)$/i.test(String(n.t || "").trim())) return n;
+  return null;
+}
+function dismetti(ms) {
+  pausaScanner();
+  const n = S.nodi.get(ms), cat = categoriaDismessi();
+  apriSheet(`
+    <h1>Dismettere l'asset?</h1>
+    <p><b class="code">${esc(n.art || "senza codice")}</b> ${esc(n.t)}${n.s ? `<br><span class="muted">S/N ${esc(n.s)}</span>` : ""}</p>
+    <div class="panel"><p>Lo stato diventa <b>Dismesso</b> e l'asset ${cat ? `viene spostato in <b>${esc(cat.t)}</b>` : `resta dov'è (categoria dei dismessi non trovata nei dati)`}. Sparisce dall'elenco di questa postazione.</p></div>
+    <label><span>Motivo (facoltativo)</span><input id="d-nota" placeholder="es. guasto non riparabile, sostituito da…"></label>
+    <div class="actions">
+      <button class="btn danger" data-act="si">Dismetti</button>
+      <button class="btn" data-act="no">Annulla</button>
+    </div>`, async (act) => {
+      if (act === "si") {
+        await registra({ tipo: "dismissione", ms, post: S.post, da: n.prt || "", a: cat ? cat.ms : "", statoPrima: n.st || "", nota: $("#d-nota").value.trim() });
+        toast((n.art || n.t) + " dismesso" + (cat ? " e spostato in " + cat.t : ""));
+      }
+      chiudiSheet(); render(); riprendiScanner();
+    });
+}
+
 function aggiungiEsistente() {
   pausaScanner();
   const qui = S.nodi.get(S.post);
@@ -706,6 +734,12 @@ function renderPost(app) {
     <div class="list">
       ${L.length ? L.map((x) => rigaAsset(x.ms, x.liv, arrivati.includes(x.ms))).join("") : `<p class="muted">Nessun asset registrato in MAINSIM sotto questa postazione.</p>`}
     </div>
+    ${(() => {
+      const dism = S.mod.filter((m) => m.tipo === "dismissione" && m.post === S.post);
+      return dism.length ? `<h2>Dismessi da questa postazione (${dism.length})</h2><div class="list">${dism.map((m) =>
+        `<div class="item s-miss"><span class="t">${esc(etichetta(m.ms))}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
+         <span class="sub">Spostato in ${esc(m.a ? etichetta(m.a) : "—")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div>` : "";
+    })()}
     <div class="actions" style="display:grid;gap:8px">
       <button class="btn" data-act="mod-post">Modifica codice / nome postazione</button>
       <button class="btn" data-act="aggiungi-esistente">Aggiungi asset già in MAINSIM</button>
@@ -724,9 +758,12 @@ function rigaAsset(ms, liv, arrivato) {
     : n.nuovo ? `<span class="pill new">Nuovo</span>` : `<span class="pill">Da verificare</span>`;
   const padre = liv > 0 ? S.nodi.get(n.prt) : null;
   const campo = (etichetta, valore, mono) => `<div><dt>${etichetta}</dt><dd${mono ? ' class="code"' : ""}>${valore ? esc(valore) : '<span class="vuoto">—</span>'}</dd></div>`;
-  const azioni = st === "ok" || st === "miss"
+  const dismetti = `<button class="btn small" data-dismetti="${esc(ms)}">Dismetti</button>`;
+  const azioni = st === "ok"
     ? `<button class="btn small" data-annulla-stato="${esc(ms)}">Annulla</button><button class="btn small" data-asset="${esc(ms)}">Modifica</button>`
-    : `<button class="btn small ok" data-approva="${esc(ms)}">✓ Approva</button><button class="btn small danger" data-manca="${esc(ms)}">✗ Manca</button><button class="btn small" data-asset="${esc(ms)}">Modifica</button>`;
+    : st === "miss"
+    ? `<button class="btn small" data-annulla-stato="${esc(ms)}">Annulla</button>${dismetti}<button class="btn small" data-asset="${esc(ms)}">Modifica</button>`
+    : `<button class="btn small ok" data-approva="${esc(ms)}">✓ Approva</button><button class="btn small danger" data-manca="${esc(ms)}">✗ Manca</button>${dismetti}<button class="btn small" data-asset="${esc(ms)}">Modifica</button>`;
   return `<div class="asset ${cls}" style="margin-left:${Math.min(liv, 3) * 12}px">
     <div class="asset-testa"><span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${pill}</div>
     ${padre ? `<p class="muted">dentro ${esc(padre.art || padre.t)}</p>` : ""}
@@ -767,7 +804,7 @@ function risultatiCerca() {
       <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato.</p>`;
 }
 
-const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata" };
+const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso" };
 function renderMod(app) {
   const L = [...S.mod].reverse();
   app.innerHTML = `
@@ -782,6 +819,7 @@ function renderMod(app) {
         : m.tipo === "modifica" ? `${etichetta(m.ms)}: ${Object.entries(m.campi).map(([k, v]) => `${k} "${m.prima?.[k] || ""}" → "${v}"`).join(", ")}`
         : m.tipo === "postazione_verificata" ? etichetta(m.post)
         : m.tipo === "anomalia_rinviata" ? m.testo || m.chiave
+        : m.tipo === "dismissione" ? `${etichetta(m.ms)} da ${etichetta(m.post)} → ${m.a ? etichetta(m.a) : "stato Dismesso"}${m.nota ? " (" + m.nota + ")" : ""}`
         : m.tipo === "verifica" || m.tipo === "mancante" ? `${etichetta(m.ms)} in ${etichetta(m.post)}`
         : etichetta(m.ms);
       return `<div class="item"><span class="t">${esc(NOMI_MOD[m.tipo] || m.tipo)}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
@@ -930,9 +968,10 @@ function scanCampo(sel, titolo) {
 
 /* ---------- eventi ---------- */
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato]");
+  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato],[data-dismetti]");
   if (!t) return;
   if (t.closest("#sheet")) { if (t.dataset.act && sheetHandler) { e.preventDefault(); sheetHandler(t.dataset.act); } return; }
+  if (t.dataset.dismetti) return dismetti(t.dataset.dismetti);
   if (t.dataset.approva) { await registra({ tipo: "verifica", ms: t.dataset.approva, post: S.post }); feedback(true); return render(); }
   if (t.dataset.manca) { await registra({ tipo: "mancante", ms: t.dataset.manca, post: S.post }); return render(); }
   if (t.dataset.annullaStato) {
