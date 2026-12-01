@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 17, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 18, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -351,6 +351,61 @@ function apriSheet(html, handler) {
 }
 function chiudiSheet() { $("#modal").hidden = true; $("#sheet").innerHTML = ""; sheetHandler = null; }
 
+// --- Suggerimenti produttore / modello dal catalogo MAINSIM ---
+// Raggruppa senza distinguere maiuscole e propone la grafia più usata.
+function contaValori(lista) {
+  const g = new Map();
+  for (const v0 of lista) {
+    const v = (v0 || "").trim(); if (!v) continue;
+    const k = v.toLowerCase(), e = g.get(k) || { n: 0, grafie: new Map() };
+    e.n++; e.grafie.set(v, (e.grafie.get(v) || 0) + 1); g.set(k, e);
+  }
+  return [...g.values()].sort((a, b) => b.n - a.n).map((e) => [...e.grafie].sort((a, b) => b[1] - a[1])[0][0]);
+}
+function produttoriCatalogo() { return contaValori([...S.nodi.values()].map((n) => n.pr)); }
+function modelliCatalogo(prod) {
+  const k = (prod || "").trim().toLowerCase();
+  return contaValori([...S.nodi.values()].filter((n) => !k || (n.pr || "").trim().toLowerCase() === k).map((n) => n.m));
+}
+function produttoreDelModello(mod) {
+  const k = (mod || "").trim().toLowerCase(); if (!k) return "";
+  const p = contaValori([...S.nodi.values()].filter((n) => (n.m || "").trim().toLowerCase() === k).map((n) => n.pr));
+  return p.length === 1 ? p[0] : "";
+}
+function collegaSuggerimenti(sel, fonte, scelto) {
+  const inp = $(sel), box = $(sel + "-sugg");
+  if (!inp || !box) return;
+  const mostra = () => {
+    const q = inp.value.trim().toLowerCase();
+    const L = fonte().filter((v) => v.toLowerCase() !== q && (!q || v.toLowerCase().includes(q))).slice(0, 8);
+    box.innerHTML = L.map((v) => `<button type="button" class="chip" data-sugg="${esc(v)}">${esc(v)}</button>`).join("");
+    box.hidden = !L.length;
+  };
+  inp.addEventListener("input", mostra);
+  inp.addEventListener("focus", mostra);
+  inp.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== inp) box.hidden = true; }, 250));
+  box.addEventListener("pointerdown", (e) => e.preventDefault());
+  box.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sugg]"); if (!b) return;
+    e.stopPropagation();
+    inp.value = b.dataset.sugg; box.hidden = true;
+    if (scelto) scelto(b.dataset.sugg);
+  });
+  return mostra;
+}
+function collegaProduttoreModello(selPr, selM) {
+  const pr = $(selPr), m = $(selM);
+  if (!pr || !m) return;
+  collegaSuggerimenti(selPr, produttoriCatalogo, () => { m.focus(); });
+  collegaSuggerimenti(selM, () => modelliCatalogo(pr.value), (v) => {
+    if (!pr.value.trim()) { const p = produttoreDelModello(v); if (p) pr.value = p; }
+  });
+  // se il produttore resta vuoto e il modello digitato ne ha uno solo nel catalogo, lo compila
+  m.addEventListener("change", () => {
+    if (!pr.value.trim()) { const p = produttoreDelModello(m.value); if (p) pr.value = p; }
+  });
+}
+
 function schedaAsset(ms, avviso) {
   const n = S.nodi.get(ms);
   const dove = postazioneDi(ms);
@@ -361,8 +416,10 @@ function schedaAsset(ms, avviso) {
     <p class="muted">${esc(n.cls || "")}${n.nuovo ? " · nuovo" : ""} · ${dove ? "in " + esc(S.nodi.get(dove).art || S.nodi.get(dove).t) : "nessuna postazione"}<br>${esc(percorso(ms))}</p>
     <label><span>Descrizione</span><input id="f-t" value="${esc(n.t)}"></label>
     <label><span>Seriale</span><div class="field-scan"><input id="f-s" value="${esc(n.s)}" autocapitalize="characters"><button class="btn small" data-act="scan-s" type="button">Scansiona</button></div></label>
-    <label><span>Modello</span><div class="field-scan"><input id="f-m" value="${esc(n.m)}" autocapitalize="characters"><button class="btn small" data-act="scan-m" type="button">Scansiona</button></div></label>
-    <label><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}"></label>
+    <label><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}" autocomplete="off"></label>
+    <div class="sugg" id="f-pr-sugg" hidden></div>
+    <label><span>Modello</span><div class="field-scan"><input id="f-m" value="${esc(n.m)}" autocapitalize="characters" autocomplete="off"><button class="btn small" data-act="scan-m" type="button">Scansiona</button></div></label>
+    <div class="sugg" id="f-m-sugg" hidden></div>
     <label><span>Stato</span><select id="f-st">${STATI.concat(STATI.includes(n.st) || !n.st ? [] : [n.st]).map((s) => `<option${s === n.st ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
     <label><span>Note</span><textarea id="f-nota" placeholder="es. etichetta rovinata, da ricodificare…">${esc(S.note.get(ms) || "")}</textarea></label>
     <div class="actions">
@@ -434,6 +491,7 @@ function schedaAsset(ms, avviso) {
       await azioneStato(act);
       fine();
     });
+  collegaProduttoreModello("#f-pr", "#f-m");
 }
 
 function opzioniPadre() {
@@ -629,8 +687,10 @@ function formNuovoAsset(codice, copiaDa) {
     <label><span>Descrizione</span><input id="a-t"></label>
     <label><span>Classe</span><select id="a-cls">${CLASSI_ASSET.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
     <label><span>Seriale</span><div class="field-scan"><input id="a-s" value="${esc(pn ? "" : codice || "")}" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-s">Scansiona</button></div></label>
-    <label><span>Modello</span><div class="field-scan"><input id="a-m" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-m">Scansiona</button></div></label>
-    <label><span>Produttore</span><input id="a-pr"></label>
+    <label><span>Produttore</span><input id="a-pr" autocomplete="off"></label>
+    <div class="sugg" id="a-pr-sugg" hidden></div>
+    <label><span>Modello</span><div class="field-scan"><input id="a-m" autocapitalize="characters" autocomplete="off"><button class="btn small" type="button" data-act="scan-m">Scansiona</button></div></label>
+    <div class="sugg" id="a-m-sugg" hidden></div>
     <label><span>Note</span><textarea id="a-nota"></textarea></label>
     <div class="actions">
       <button class="btn primary" data-act="crea">Aggiungi</button>
@@ -651,6 +711,7 @@ function formNuovoAsset(codice, copiaDa) {
       await salvaNota(ms, $("#a-nota").value);
       chiudiSheet(); render(); toast("Asset aggiunto"); riprendiScanner();
     });
+  collegaProduttoreModello("#a-pr", "#a-m");
   if (copiaDa) copiaDatiAsset(copiaDa);
 }
 // riempie il modulo Nuovo asset con i dati di un asset esistente (mai codice ART e seriale, che sono unici)
