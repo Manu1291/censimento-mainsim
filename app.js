@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 10, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 11, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -81,7 +81,7 @@ function feedback(ok = true) {
 function ricostruisci() {
   S.nodi = new Map();
   for (const n of S.dati?.nodi || []) S.nodi.set(n.ms, { ...n });
-  S.verificati = new Map(); S.mancanti = new Map(); S.postOk = new Set(); S.rinviate = new Set();
+  S.verificati = new Map(); S.mancanti = new Map(); S.postOk = new Set(); S.rinviate = new Set(); S.note = new Map();
   S._anom = null;
   if (S.dati && !S._anomBase) S._anomBase = new Set(calcolaAnomalie(new Map(S.dati.nodi.map((n) => [n.ms, n]))).map((a) => a.k));
   for (const m of S.mod) {
@@ -108,6 +108,9 @@ function ricostruisci() {
         break;
       case "anomalia_rinviata":
         S.rinviate.add(m.chiave);
+        break;
+      case "nota":
+        if (m.testo) S.note.set(m.ms, m.testo); else S.note.delete(m.ms);
         break;
       case "dismissione":
         if (n) { n.st = "Dismesso"; if (m.a) n.prt = m.a; }
@@ -166,6 +169,12 @@ async function registra(m) {
   await idb.set("mod", S.mod);
   ricostruisci();
   aggiornaSync();
+}
+async function salvaNota(ms, testo) {
+  testo = String(testo || "").trim();
+  if (testo === (S.note.get(ms) || "")) return false;
+  await registra({ tipo: "nota", ms, testo, prima: S.note.get(ms) || "" });
+  return true;
 }
 async function annulla(id) {
   S.mod = S.mod.filter((m) => m.id !== id);
@@ -355,6 +364,7 @@ function schedaAsset(ms, avviso) {
     <label><span>Modello</span><div class="field-scan"><input id="f-m" value="${esc(n.m)}" autocapitalize="characters"><button class="btn small" data-act="scan-m" type="button">Scansiona</button></div></label>
     <label><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}"></label>
     <label><span>Stato</span><select id="f-st">${STATI.concat(STATI.includes(n.st) || !n.st ? [] : [n.st]).map((s) => `<option${s === n.st ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+    <label><span>Note</span><textarea id="f-nota" placeholder="es. etichetta rovinata, da ricodificare…">${esc(S.note.get(ms) || "")}</textarea></label>
     <div class="actions">
       <button class="btn primary" data-act="salva">Salva modifiche</button>
       ${S.post && dove === S.post ? `<div class="row">
@@ -371,7 +381,9 @@ function schedaAsset(ms, avviso) {
           const v = $(sel).value.trim();
           if (v !== (n[k] || "")) campi[k] = v;
         }
-        if (Object.keys(campi).length) { await registra({ tipo: "modifica", ms, campi, prima: Object.fromEntries(Object.keys(campi).map((k) => [k, n[k] || ""])) }); toast("Modifiche salvate"); }
+        const notaCambiata = await salvaNota(ms, $("#f-nota").value);
+        if (Object.keys(campi).length) await registra({ tipo: "modifica", ms, campi, prima: Object.fromEntries(Object.keys(campi).map((k) => [k, n[k] || ""])) });
+        if (Object.keys(campi).length || notaCambiata) toast("Modifiche salvate");
         chiudiSheet(); render(); riprendiScanner(); return;
       }
       if (act === "ok") await registra({ tipo: "verifica", ms, post: S.post });
@@ -404,6 +416,7 @@ function formNuovaPostazione(codice) {
     <label><span>Codice postazione</span><div class="field-scan"><input id="n-art" value="${esc(String(codice || "").toUpperCase())}" autocapitalize="characters" placeholder="es. CO-067"><button class="btn small" type="button" data-act="scan-art">Scansiona</button></div></label>
     <label><span>Nome</span><input id="n-t" placeholder="es. POSTAZIONE EOL"></label>
     <label><span>Classe</span><select id="n-cls">${classiPostazione().map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
+    <label><span>Note</span><textarea id="n-nota"></textarea></label>
     <label><span>Sotto (reparto / linea)</span><input id="n-padre-q" placeholder="Filtra…"><select id="n-prt" size="6">${opzioniPadre().map((o) => `<option value="${esc(o.ms)}"${o.ms === padreDefault ? " selected" : ""}>${esc(o.txt)}</option>`).join("")}</select></label>
     <div class="actions">
       <button class="btn primary" data-act="crea">Crea e apri</button>
@@ -415,7 +428,9 @@ function formNuovaPostazione(codice) {
       if (!art || !t || !prt) return toast("Compila codice, nome e posizione", true);
       if ((S.perArt.get(norm(art)) || []).length) return toast("Il codice " + art + " esiste già", true);
       const ms = "N-" + uid();
+      const nota = $("#n-nota").value;
       await registra({ tipo: "nuova_postazione", ms, dati: { art, t, cls: $("#n-cls").value, prt } });
+      await salvaNota(ms, nota);
       chiudiSheet(); apriPostazione(ms); toast("Postazione " + art + " creata");
     });
   const q = $("#n-padre-q"), sel = $("#n-prt");
@@ -434,6 +449,7 @@ function schedaPostazione(codiceLetto) {
     <p class="muted">${esc(percorso(ms))}${p.art ? `<br>Codice attuale: <b class="code">${esc(p.art)}</b>` : "<br>Oggi senza codice in MAINSIM"}</p>
     <label><span>Codice postazione</span><div class="field-scan"><input id="p-art" value="${esc(nuovoCodice)}" autocapitalize="characters" placeholder="es. SM-020"><button class="btn small" type="button" data-act="scan-art">Scansiona</button></div></label>
     <label><span>Nome</span><input id="p-t" value="${esc(p.t)}"></label>
+    <label><span>Note postazione</span><textarea id="p-nota" placeholder="es. banco spostato, manca etichetta, da riordinare…">${esc(S.note.get(ms) || "")}</textarea></label>
     <div class="actions">
       <button class="btn primary" data-act="salva">Salva</button>
       <button class="btn" data-act="chiudi">Annulla</button>
@@ -447,10 +463,9 @@ function schedaPostazione(codiceLetto) {
       const campi = {};
       if (art !== (p.art || "")) campi.art = art;
       if (t !== (p.t || "")) campi.t = t;
-      if (Object.keys(campi).length) {
-        await registra({ tipo: "modifica", ms, campi, prima: Object.fromEntries(Object.keys(campi).map((k) => [k, p[k] || ""])) });
-        toast("Postazione aggiornata");
-      }
+      const notaCambiata = await salvaNota(ms, $("#p-nota").value);
+      if (Object.keys(campi).length) await registra({ tipo: "modifica", ms, campi, prima: Object.fromEntries(Object.keys(campi).map((k) => [k, p[k] || ""])) });
+      if (Object.keys(campi).length || notaCambiata) toast("Postazione aggiornata");
       chiudiSheet(); render(); riprendiScanner();
     });
 }
@@ -528,6 +543,7 @@ function formNuovoAsset(codice) {
     <label><span>Seriale</span><div class="field-scan"><input id="a-s" value="${esc(pn ? "" : codice || "")}" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-s">Scansiona</button></div></label>
     <label><span>Modello</span><div class="field-scan"><input id="a-m" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-m">Scansiona</button></div></label>
     <label><span>Produttore</span><input id="a-pr"></label>
+    <label><span>Note</span><textarea id="a-nota"></textarea></label>
     <div class="actions">
       <button class="btn primary" data-act="crea">Aggiungi</button>
       <button class="btn" data-act="chiudi">Annulla</button>
@@ -543,6 +559,7 @@ function formNuovoAsset(codice) {
       const dati = { art, t, cls: $("#a-cls").value, s: $("#a-s").value.trim(), m: $("#a-m").value.trim(), pr: $("#a-pr").value.trim(), prt: S.post };
       await registra({ tipo: "nuovo_asset", ms, dati });
       await registra({ tipo: "verifica", ms, post: S.post });
+      await salvaNota(ms, $("#a-nota").value);
       chiudiSheet(); render(); toast("Asset aggiunto"); riprendiScanner();
     });
 }
@@ -724,6 +741,7 @@ function renderPost(app) {
         ${p.nuovo ? `<span class="pill new">Nuova</span>` : ""}
         <span class="pill ok">${ok} approvati</span><span class="pill miss">${miss} mancanti</span><span class="pill">${daFare} da verificare</span>
       </p>
+      ${S.note.get(S.post) ? `<p class="nota" style="margin-top:8px"><b>Nota postazione:</b> ${esc(S.note.get(S.post))}</p>` : ""}
     </div>
     <form class="row" id="k-form">
       <input id="k-in" class="grow" autocomplete="off" autocapitalize="characters" placeholder="Scrivi o leggi con pistola: codice ART o seriale">
@@ -739,7 +757,7 @@ function renderPost(app) {
          <span class="sub">Spostato in ${esc(m.a ? etichetta(m.a) : "—")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div>` : "";
     })()}
     <div class="actions" style="display:grid;gap:8px">
-      <button class="btn" data-act="mod-post">Modifica codice / nome postazione</button>
+      <button class="btn" data-act="mod-post">Modifica codice / nome / note postazione</button>
       <button class="btn" data-act="aggiungi-esistente">Aggiungi asset già in MAINSIM</button>
       <button class="btn" data-act="nuovo-asset">Aggiungi asset non in MAINSIM</button>
       ${daFare ? `<button class="btn danger" data-act="tutti-mancanti">Segna i ${daFare} non verificati come mancanti</button>` : ""}
@@ -772,6 +790,7 @@ function rigaAsset(ms, liv, arrivato) {
       ${campo("Modello", n.m, true)}
       ${campo("Classe", n.cls)}
     </dl>
+    ${S.note.get(ms) ? `<p class="nota"><b>Nota:</b> ${esc(S.note.get(ms))}</p>` : ""}
     ${arrivato || modificato ? `<p class="muted">${[arrivato ? "Spostato qui" : "", modificato ? "Dati corretti in questo giro" : ""].filter(Boolean).join(" · ")}</p>` : ""}
     <div class="asset-azioni">${azioni}</div>
   </div>`;
@@ -802,7 +821,7 @@ function risultatiCerca() {
       <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato.</p>`;
 }
 
-const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso" };
+const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso", nota: "Nota" };
 function renderMod(app) {
   const L = [...S.mod].reverse();
   app.innerHTML = `
@@ -817,6 +836,7 @@ function renderMod(app) {
         : m.tipo === "modifica" ? `${etichetta(m.ms)}: ${Object.entries(m.campi).map(([k, v]) => `${k} "${m.prima?.[k] || ""}" → "${v}"`).join(", ")}`
         : m.tipo === "postazione_verificata" ? etichetta(m.post)
         : m.tipo === "anomalia_rinviata" ? m.testo || m.chiave
+        : m.tipo === "nota" ? `${etichetta(m.ms)}: ${m.testo ? '"' + m.testo + '"' : "nota cancellata"}`
         : m.tipo === "dismissione" ? `${etichetta(m.ms)} da ${etichetta(m.post)} → ${m.a ? etichetta(m.a) : "stato Dismesso"}${m.nota ? " (" + m.nota + ")" : ""}`
         : m.tipo === "verifica" || m.tipo === "mancante" ? `${etichetta(m.ms)} in ${etichetta(m.post)}`
         : etichetta(m.ms);

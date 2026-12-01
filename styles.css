@@ -117,6 +117,7 @@ label > span { font-weight: 600; }
 .asset-azioni { display: flex; gap: 8px; flex-wrap: wrap; }
 .asset-azioni .btn { flex: 1 1 40%; min-width: 92px; }
 .btn.ok { color: var(--ok); border-color: var(--ok); }
+.nota { background: var(--warn-bg); color: var(--fg); border-radius: 6px; padding: 6px 10px; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 .fab {
   position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 25;
