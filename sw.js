@@ -1,6 +1,6 @@
 /* Cache dell'app per l'uso offline in reparto. La versione la imposta tools/versione.py. */
-const VERSIONE = "censimento-v15";
-const FILE = ["./", "index.html", "styles.css", "app.js", "lib/zxing.min.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
+const VERSIONE = "censimento-v16";
+const FILE = ["./", "index.html", "styles.css", "app.js", "lib/zxing.min.js", "lib/zxing-wasm/index.js", "lib/zxing-wasm/zxing_reader.wasm", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSIONE)

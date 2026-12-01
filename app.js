@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 15, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 16, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1034,6 +1034,7 @@ async function avviaFlusso() {
   if (await preferisciFotocameraVirtuale()) return;   // riavviato con la fotocamera migliore
   await impostaFotocamera();
   const decodifica = await creaDecodificatore();
+  $("#scan-info").textContent += " · lettore " + (SC.lettore || "?");
   let occupato = false;
   clearInterval(SC.timer);
   SC.timer = setInterval(async () => {
@@ -1081,18 +1082,67 @@ async function cambiaFotocamera() {
   } catch (_) { toast("Impossibile cambiare fotocamera", true); }
 }
 /* Restituisce una funzione (video) => testo|null.
-   Usa il BarcodeDetector nativo se legge QR e DataMatrix (Chrome Android), altrimenti ZXing su un fotogramma copiato in un canvas,
-   alternando la zona centrale (codici piccoli) e l'inquadratura intera. */
+   Lettore principale: zxing-cpp in WebAssembly (lib/zxing-wasm), robusto e capace di leggere i codici invertiti
+   (es. DataMatrix incisi chiari su plastica scura). Su Android prima il BarcodeDetector nativo, che è il più veloce.
+   Riserva: ZXing JavaScript. */
 async function creaDecodificatore() {
+  let nativo = null;
   if ("BarcodeDetector" in window) {
     try {
       const supp = await BarcodeDetector.getSupportedFormats();
-      if (supp.includes("qr_code") && supp.includes("data_matrix")) {
-        const det = new BarcodeDetector({ formats: FORMATI.filter((f) => supp.includes(f)) });
-        return async (video) => { const r = await det.detect(video); return r.length ? r[0].rawValue : null; };
-      }
+      if (supp.includes("qr_code") && supp.includes("data_matrix")) nativo = new BarcodeDetector({ formats: FORMATI.filter((f) => supp.includes(f)) });
     } catch (_) {}
   }
+  const wasm = await creaDecodificatoreWasm();
+  if (wasm) {
+    SC.lettore = nativo ? "nativo + zxing-cpp" : "zxing-cpp";
+    let n = 0;
+    return async (video) => {
+      if (nativo && n++ % 2 === 0) { try { const r = await nativo.detect(video); if (r.length) return r[0].rawValue; } catch (_) {} }
+      return wasm(video);
+    };
+  }
+  if (nativo) { SC.lettore = "nativo"; return async (video) => { const r = await nativo.detect(video); return r.length ? r[0].rawValue : null; }; }
+  SC.lettore = "zxing-js";
+  return creaDecodificatoreJs();
+}
+async function creaDecodificatoreWasm() {
+  if (!window.ZXingWASM) return null;
+  try {
+    if (!SC.wasmPronto) {
+      ZXingWASM.prepareZXingModule({
+        overrides: { locateFile: (p, prefix) => (p.endsWith(".wasm") ? new URL("lib/zxing-wasm/zxing_reader.wasm?v=" + APP_VERSIONE.numero, location.href).href : prefix + p) },
+        fireImmediately: true,
+      });
+      SC.wasmPronto = true;
+    }
+    const opz = { formats: ["DataMatrix", "QRCode", "MicroQRCode", "Code128", "Code39", "Code93", "EAN13", "EAN8", "ITF", "UPCA", "UPCE", "Codabar"], tryHarder: true, tryInvert: true, maxNumberOfSymbols: 1 };
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    // passaggi a rotazione: [larghezza, altezza, pixel massimi]
+    //  intera 1280 / intera 800: le etichette a basso contrasto si leggono meglio con l'inquadratura intera
+    //  fascia orizzontale a piena risoluzione: codici a barre lineari con barre sottili
+    //  zona centrale: codici piccoli
+    const PASSI = [[1, 1, 1280], [1, 0.34, 2000], [1, 1, 800], [0.6, 0.6, 1100]];
+    let giro = 0;
+    // prova di funzionamento: se il modulo non si carica, si passa alla riserva
+    canvas.width = canvas.height = 8;
+    await ZXingWASM.readBarcodes(ctx.getImageData(0, 0, 8, 8), opz);
+    return async (video) => {
+      const vw = video.videoWidth, vh = video.videoHeight;
+      const [qw, qh, max] = PASSI[giro++ % PASSI.length];
+      const cw = Math.round(vw * qw), ch = Math.round(vh * qh);
+      const k = Math.min(1, max / Math.max(cw, ch));
+      canvas.width = Math.round(cw * k); canvas.height = Math.round(ch * k);
+      ctx.drawImage(video, Math.round((vw - cw) / 2), Math.round((vh - ch) / 2), cw, ch, 0, 0, canvas.width, canvas.height);
+      const r = await ZXingWASM.readBarcodes(ctx.getImageData(0, 0, canvas.width, canvas.height), opz);
+      return r.length && r[0].text ? r[0].text : null;
+    };
+  } catch (_) {
+    return null;
+  }
+}
+function creaDecodificatoreJs() {
   if (!window.ZXing) throw new Error("libreria barcode non caricata");
   const F = ZXing.BarcodeFormat;
   const hints = new Map();
