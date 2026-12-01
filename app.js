@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 18, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 19, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -372,38 +372,50 @@ function produttoreDelModello(mod) {
   const p = contaValori([...S.nodi.values()].filter((n) => (n.m || "").trim().toLowerCase() === k).map((n) => n.pr));
   return p.length === 1 ? p[0] : "";
 }
-function collegaSuggerimenti(sel, fonte, scelto) {
+function descrizioniModello(prod, mod) {
+  const km = (mod || "").trim().toLowerCase(), kp = (prod || "").trim().toLowerCase();
+  if (!km) return [];
+  return contaValori([...S.nodi.values()].filter((n) => (n.m || "").trim().toLowerCase() === km && (!kp || (n.pr || "").trim().toLowerCase() === kp)).map((n) => n.t));
+}
+// opz.scelto(v): dopo la scelta · opz.tutti: non filtra per il testo scritto · opz.titolo: etichetta davanti ai pulsanti
+// opz.standard: se il valore scritto è già il primo (il più usato) non propone alternative
+function collegaSuggerimenti(sel, fonte, opz = {}) {
   const inp = $(sel), box = $(sel + "-sugg");
-  if (!inp || !box) return;
+  if (!inp || !box) return () => {};
   const mostra = () => {
     const q = inp.value.trim().toLowerCase();
-    const L = fonte().filter((v) => v.toLowerCase() !== q && (!q || v.toLowerCase().includes(q))).slice(0, 8);
-    box.innerHTML = L.map((v) => `<button type="button" class="chip" data-sugg="${esc(v)}">${esc(v)}</button>`).join("");
+    const tutti = fonte();
+    let L = tutti.filter((v) => v.toLowerCase() !== q && (opz.tutti || !q || v.toLowerCase().includes(q))).slice(0, opz.max || 8);
+    if (opz.standard && tutti.length && tutti[0].toLowerCase() === q) L = [];
+    box.innerHTML = (L.length && opz.titolo ? `<span class="sugg-tit">${esc(opz.titolo)}</span>` : "") +
+      L.map((v) => `<button type="button" class="chip${opz.standard && v === tutti[0] ? " chip-top" : ""}" data-sugg="${esc(v)}">${esc(v)}</button>`).join("");
     box.hidden = !L.length;
   };
   inp.addEventListener("input", mostra);
   inp.addEventListener("focus", mostra);
-  inp.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== inp) box.hidden = true; }, 250));
+  if (!opz.tutti) inp.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== inp) box.hidden = true; }, 250));
   box.addEventListener("pointerdown", (e) => e.preventDefault());
   box.addEventListener("click", (e) => {
     const b = e.target.closest("[data-sugg]"); if (!b) return;
     e.stopPropagation();
     inp.value = b.dataset.sugg; box.hidden = true;
-    if (scelto) scelto(b.dataset.sugg);
+    if (opz.scelto) opz.scelto(b.dataset.sugg);
   });
   return mostra;
 }
-function collegaProduttoreModello(selPr, selM) {
+// Produttore → modelli di quel produttore → descrizione usata per quel modello
+function collegaProduttoreModello(selPr, selM, selT) {
   const pr = $(selPr), m = $(selM);
   if (!pr || !m) return;
-  collegaSuggerimenti(selPr, produttoriCatalogo, () => { m.focus(); });
-  collegaSuggerimenti(selM, () => modelliCatalogo(pr.value), (v) => {
-    if (!pr.value.trim()) { const p = produttoreDelModello(v); if (p) pr.value = p; }
-  });
-  // se il produttore resta vuoto e il modello digitato ne ha uno solo nel catalogo, lo compila
-  m.addEventListener("change", () => {
-    if (!pr.value.trim()) { const p = produttoreDelModello(m.value); if (p) pr.value = p; }
-  });
+  const mostraDesc = selT ? collegaSuggerimenti(selT, () => descrizioniModello(pr.value, m.value), { tutti: true, standard: true, max: 3, titolo: "Stesso modello:" }) : () => {};
+  const completaProduttore = (v) => { if (!pr.value.trim()) { const p = produttoreDelModello(v); if (p) pr.value = p; } };
+  collegaSuggerimenti(selPr, produttoriCatalogo, { scelto: () => { m.focus(); mostraDesc(); } });
+  collegaSuggerimenti(selM, () => modelliCatalogo(pr.value), { scelto: (v) => { completaProduttore(v); mostraDesc(); } });
+  m.addEventListener("change", () => { completaProduttore(m.value); mostraDesc(); });
+  m.addEventListener("input", mostraDesc);
+  pr.addEventListener("change", mostraDesc);
+  mostraDesc();
+  return mostraDesc;
 }
 
 function schedaAsset(ms, avviso) {
@@ -414,7 +426,8 @@ function schedaAsset(ms, avviso) {
     ${avviso ? `<p class="pill move">${esc(avviso)}</p>` : ""}
     <h1><span class="code">${esc(n.art || "senza codice")}</span></h1>
     <p class="muted">${esc(n.cls || "")}${n.nuovo ? " · nuovo" : ""} · ${dove ? "in " + esc(S.nodi.get(dove).art || S.nodi.get(dove).t) : "nessuna postazione"}<br>${esc(percorso(ms))}</p>
-    <label><span>Descrizione</span><input id="f-t" value="${esc(n.t)}"></label>
+    <label><span>Descrizione</span><input id="f-t" value="${esc(n.t)}" autocomplete="off"></label>
+    <div class="sugg" id="f-t-sugg" hidden></div>
     <label><span>Seriale</span><div class="field-scan"><input id="f-s" value="${esc(n.s)}" autocapitalize="characters"><button class="btn small" data-act="scan-s" type="button">Scansiona</button></div></label>
     <label><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}" autocomplete="off"></label>
     <div class="sugg" id="f-pr-sugg" hidden></div>
@@ -491,7 +504,7 @@ function schedaAsset(ms, avviso) {
       await azioneStato(act);
       fine();
     });
-  collegaProduttoreModello("#f-pr", "#f-m");
+  collegaProduttoreModello("#f-pr", "#f-m", "#f-t");
 }
 
 function opzioniPadre() {
@@ -684,7 +697,8 @@ function formNuovoAsset(codice, copiaDa) {
       <p class="muted" id="a-copia-info">Copia descrizione, classe, modello e produttore. Codice ART e seriale restano da inserire.</p>
     </div>
     <label><span>Codice ART (MAC / ATT / STR)</span><div class="field-scan"><input id="a-art" value="${esc(pn)}" autocapitalize="characters" placeholder="lascia vuoto se non etichettato"><button class="btn small" type="button" data-act="scan-art">Scansiona</button></div></label>
-    <label><span>Descrizione</span><input id="a-t"></label>
+    <label><span>Descrizione</span><input id="a-t" autocomplete="off"></label>
+    <div class="sugg" id="a-t-sugg" hidden></div>
     <label><span>Classe</span><select id="a-cls">${CLASSI_ASSET.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
     <label><span>Seriale</span><div class="field-scan"><input id="a-s" value="${esc(pn ? "" : codice || "")}" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-s">Scansiona</button></div></label>
     <label><span>Produttore</span><input id="a-pr" autocomplete="off"></label>
@@ -711,7 +725,7 @@ function formNuovoAsset(codice, copiaDa) {
       await salvaNota(ms, $("#a-nota").value);
       chiudiSheet(); render(); toast("Asset aggiunto"); riprendiScanner();
     });
-  collegaProduttoreModello("#a-pr", "#a-m");
+  S.mostraDescNuovo = collegaProduttoreModello("#a-pr", "#a-m", "#a-t");
   if (copiaDa) copiaDatiAsset(copiaDa);
 }
 // riempie il modulo Nuovo asset con i dati di un asset esistente (mai codice ART e seriale, che sono unici)
@@ -726,6 +740,7 @@ function copiaDatiAsset(ms) {
   if (n.cls) sel.value = n.cls;
   $("#a-copia-res").innerHTML = "";
   $("#a-copia-q").value = "";
+  if (S.mostraDescNuovo) setTimeout(S.mostraDescNuovo, 0);
   $("#a-copia-info").innerHTML = `Dati copiati da <b class="code">${esc(n.art || "—")}</b> ${esc(n.t)}. Inserisci codice ART e seriale del nuovo oggetto.`;
   setTimeout(() => $("#a-art")?.focus(), 80);
 }

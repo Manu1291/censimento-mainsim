@@ -160,3 +160,5 @@ label > span { font-weight: 600; }
 
 .sugg { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }
 .sugg .chip { font: inherit; font-size: 14px; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line, #ccc); background: var(--info-bg); color: inherit; cursor: pointer; }
+.sugg .sugg-tit { font-size: 13px; color: var(--muted); align-self: center; }
+.sugg .chip-top { font-weight: 700; border-color: var(--fg); }
