@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 24, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 25, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -876,6 +876,7 @@ function render() {
   if (S.view === "post" && S.post) return renderPost(app);
   if (S.view === "cerca") return renderCerca(app);
   if (S.view === "mod") return renderMod(app);
+  if (S.view === "albero") return renderAlbero(app);
   return renderHome(app);
 }
 
@@ -957,6 +958,7 @@ function renderHome(app) {
         <button class="btn primary grow" data-act="scan">Scansiona</button>
         <button class="btn grow" data-act="cerca">Cerca postazione</button>
       </div>
+      <button class="btn" data-act="albero">Albero postazioni${nuovi ? ` (${nuovi} nuovi)` : ""}</button>
       ${S.conf.ultima && S.nodi.get(S.conf.ultima) ? `<button class="btn" data-act="ultima">Riapri ${esc(etichetta(S.conf.ultima))}</button>` : ""}
       <button class="btn" data-act="nuova-post">Nuova postazione</button>
     </div>
@@ -1045,7 +1047,7 @@ function renderPost(app) {
       <h1><span class="code">${esc(p.art || "senza codice")}</span> ${esc(p.t)}</h1>
       <p class="row" style="margin-top:6px">
         ${S.postOk.has(S.post) ? `<span class="pill ok">Postazione verificata</span>` : ""}
-        ${p.nuovo ? `<span class="pill new">Nuova</span>` : ""}
+        ${p.nuovo ? `<span class="pill new">Nuova · da creare</span>` : ""}
         <span class="pill ok">${ok} approvati</span><span class="pill miss">${miss} mancanti</span><span class="pill">${daFare} da verificare</span>
       </p>
       ${S.note.get(S.post) ? `<p class="nota" style="margin-top:8px"><b>Nota postazione:</b> ${esc(S.note.get(S.post))}</p>` : ""}
@@ -1085,7 +1087,7 @@ function rigaAsset(ms, liv, arrivato) {
   const modificato = S.mod.some((m) => m.tipo === "modifica" && m.ms === ms);
   const cls = st === "ok" ? "s-ok" : st === "miss" ? "s-miss" : n.nuovo ? "s-new" : arrivato ? "s-move" : "";
   const pill = st === "ok" ? `<span class="pill ok">✓ Approvato</span>` : st === "miss" ? `<span class="pill miss">✗ Manca</span>`
-    : n.nuovo ? `<span class="pill new">Nuovo</span>` : `<span class="pill">Da verificare</span>`;
+    : n.nuovo ? `<span class="pill new">Nuovo · da creare</span>` : `<span class="pill">Da verificare</span>`;
   const padre = liv > 0 ? S.nodi.get(n.prt) : null;
   const campo = (etichetta, valore, mono) => `<div><dt>${etichetta}</dt><dd${mono ? ' class="code"' : ""}>${valore ? esc(valore) : '<span class="vuoto">—</span>'}</dd></div>`;
   const dismetti = `<button class="btn small" data-dismetti="${esc(ms)}">Dismetti</button><button class="btn small" data-da-assegnare="${esc(ms)}">Da assegnare</button>`;
@@ -1131,9 +1133,77 @@ function risultatiCerca() {
   }
   out.sort((a, b) => (isPost(b) - isPost(a)) || percorso(a.ms).localeCompare(percorso(b.ms), "it") || String(a.art).localeCompare(String(b.art)));
   $("#c-res").innerHTML = out.map((n) => `<button class="item ${S.postOk.has(n.ms) ? "s-ok" : ""}" data-${isPost(n) ? "post" : "asset"}="${esc(n.ms)}">
-      <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${isPost(n) ? `<span class="pill${S.postOk.has(n.ms) ? " ok" : ""}">${S.postOk.has(n.ms) ? "Verificata" : "Postazione"}</span>` : ""}
+      <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${isPost(n) ? `<span class="pill${S.postOk.has(n.ms) ? " ok" : ""}">${S.postOk.has(n.ms) ? "Verificata" : "Postazione"}</span>` : ""}${n.nuovo ? `<span class="pill new">Nuovo · da creare</span>` : ""}
       <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato per "${esc(S.cerca.trim())}".</p>
       <div class="row"><button class="btn grow" data-act="cerca-pulisci">Cancella ricerca</button><button class="btn grow" data-act="home">Indietro</button></div>`;
+}
+
+/* ---------- albero postazioni ----------
+   Tutta la gerarchia MAINSIM, dalla sede all'ultimo PN, con lo stato attuale (dati + modifiche).
+   I nodi creati con l'app (nuovo: true, non presenti nel file importato) sono marcati "Nuovo · da creare". */
+S.alberoAperti = null;   // Set dei ms aperti; null = solo le radici
+S.alberoSoloNuovi = false;
+function radiciAlbero() {
+  return [...S.nodi.values()].filter((n) => !n.prt || !S.nodi.has(n.prt)).map((n) => n.ms);
+}
+function figliOrdinati(ms) {
+  const peso = (n) => (isStruttura(n) ? 0 : isPost(n) ? 1 : (S.figli.get(n.ms) || []).length ? 2 : 3);
+  return (S.figli.get(ms) || []).map((c) => S.nodi.get(c)).filter(Boolean)
+    .sort((a, b) => peso(a) - peso(b) || String(a.art || "~").localeCompare(String(b.art || "~"), "it", { numeric: true }) || String(a.t).localeCompare(String(b.t), "it"))
+    .map((n) => n.ms);
+}
+function contiAlbero() {
+  // per ogni nodo: quanti discendenti e quanti nuovi nel ramo
+  const tot = new Map(), nuovi = new Map(), visti = new Set();
+  const visita = (ms) => {
+    if (tot.has(ms)) return;
+    if (visti.has(ms)) { tot.set(ms, 0); nuovi.set(ms, 0); return; }   // protezione da cicli
+    visti.add(ms);
+    let t = 0, nu = 0;
+    for (const c of S.figli.get(ms) || []) { visita(c); t += 1 + tot.get(c); nu += (S.nodi.get(c)?.nuovo ? 1 : 0) + nuovi.get(c); }
+    tot.set(ms, t); nuovi.set(ms, nu);
+  };
+  for (const ms of S.nodi.keys()) visita(ms);
+  return { tot, nuovi };
+}
+function apriRamiNuovi() {
+  S.alberoAperti = new Set();
+  for (const n of S.nodi.values()) if (n.nuovo) { let p = n.prt, g = 0; while (p && g++ < 40) { S.alberoAperti.add(p); p = S.nodi.get(p)?.prt; } }
+}
+function renderAlbero(app) {
+  const { tot, nuovi } = contiAlbero();
+  const spostati = new Set(S.mod.filter((m) => m.tipo === "sposta").map((m) => m.ms));
+  const totNuovi = [...S.nodi.values()].filter((n) => n.nuovo).length;
+  if (!S.alberoAperti) S.alberoAperti = new Set(radiciAlbero());
+  const righe = [];
+  const riga = (ms, liv) => {
+    const n = S.nodi.get(ms);
+    if (S.alberoSoloNuovi && !n.nuovo && !nuovi.get(ms)) return;
+    const haFigli = (S.figli.get(ms) || []).length > 0;
+    const aperto = haFigli && S.alberoAperti.has(ms);
+    const cls = n.nuovo ? " n-new" : spostati.has(ms) ? " n-move" : "";
+    const off = n.st === "Dismesso" || n.st === "Cancellato" ? " n-off" : "";
+    const apri = isPost(n) ? `data-post="${esc(ms)}"` : isStruttura(n) || (!n.art && haFigli) ? `data-albero="${esc(ms)}"` : `data-asset="${esc(ms)}"`;
+    const sub = [n.cls, haFigli ? `${tot.get(ms)} sotto` : "", n.st && n.st !== "In servizio" ? n.st : ""].filter(Boolean).join(" · ");
+    righe.push(`<div class="nodo${cls}${off}" style="margin-left:${Math.min(liv, 8) * 12}px">
+      <button class="nodo-freccia${haFigli ? "" : " vuota"}" ${haFigli ? `data-albero="${esc(ms)}"` : "tabindex=-1"} aria-label="${aperto ? "Chiudi" : "Apri"}">${aperto ? "▾" : "▸"}</button>
+      <button class="nodo-t" ${apri}><span class="t">${n.art ? `<span class="code">${esc(n.art)}</span> ` : ""}${esc(n.t || "(senza nome)")}</span><span class="sub">${esc(sub)}</span></button>
+      ${n.nuovo ? `<span class="pill new">Nuovo · da creare</span>` : !aperto && nuovi.get(ms) ? `<span class="pill new">${nuovi.get(ms)} nuovi</span>` : ""}
+      ${!n.nuovo && spostati.has(ms) ? `<span class="pill move">Spostato</span>` : ""}
+      ${isPost(n) && S.postOk.has(ms) ? `<span class="pill ok">✓</span>` : ""}
+    </div>`);
+    if (aperto || (S.alberoSoloNuovi && haFigli)) for (const c of figliOrdinati(ms)) riga(c, liv + 1);
+  };
+  for (const r of radiciAlbero().sort((a, b) => ((S.nodi.get(b).cls === "Sede") - (S.nodi.get(a).cls === "Sede")) || String(S.nodi.get(a).t).localeCompare(String(S.nodi.get(b).t), "it"))) riga(r, 0);
+  app.innerHTML = `
+    <div class="row"><h1 class="grow">Albero postazioni</h1><button class="btn" data-act="home">Indietro</button></div>
+    <div class="legenda"><span class="pill new">Nuovo · da creare</span> creato con l'app, non era nel file importato (${totNuovi})
+      <span class="pill move">Spostato</span> <span class="pill ok">✓</span> postazione verificata</div>
+    <div class="row">
+      <button class="btn grow${S.alberoSoloNuovi ? " primary" : ""}" data-act="albero-nuovi"${totNuovi ? "" : " disabled"}>${S.alberoSoloNuovi ? "Mostra tutto" : `Solo i nuovi (${totNuovi})`}</button>
+      <button class="btn grow" data-act="albero-chiudi">Chiudi tutto</button>
+    </div>
+    <div class="albero" id="albero">${righe.join("") || `<p class="muted">Nessun nodo.</p>`}</div>`;
 }
 
 const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso", nota: "Nota", conferma_spostamento: "Spostamento approvato", scarta_spostamento: "Spostamento scartato" };
@@ -1205,6 +1275,30 @@ function analizzaUnione(d) {
   const conflitti = [...new Set(nuove.filter((m) => TIPI_STATO.has(m.tipo) && m.tipo !== "verifica" && mie.has(m.ms) && mie.get(m.ms) !== m.op).map((m) => m.ms))];
   return { nuove, gia: d.modifiche.length - nuove.length, conflitti };
 }
+// Per ogni asset in conflitto dice prima dell'unione cosa succederà: da decidere (Approva/Scarta) o ultima modifica applicata
+function esitiConflitti(conflitti, nuove) {
+  const unione = S.mod.concat(nuove).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const { sospesi } = calcolaSospesi(unione);
+  const daDecidere = new Set([...sospesi.values()].map((x) => x.e.ms));
+  const idSospesi = new Set(sospesi.keys());
+  const hm = (ts) => new Date(ts).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+  const nodo = (ms) => S.nodi.get(ms) || nuove.find((m) => (m.tipo === "nuova_postazione" || m.tipo === "nuovo_asset") && m.ms === ms)?.dati;
+  const dest = (m) => (nodo(m.a)?.art ? nodo(m.a).art + " – " : "") + (nodo(m.a)?.t || (m.daAssegnare ? "da assegnare" : "?"));
+  const cosa = (m) => m.tipo === "sposta" ? "→ " + dest(m) : m.tipo === "dismissione" ? "dismesso" : m.tipo === "mancante" ? "segnato mancante"
+    : m.tipo === "modifica" ? Object.entries(m.campi || {}).map(([k, v]) => `${k} "${v}"`).join(", ") : m.tipo;
+  const righe = conflitti.map((ms) => {
+    const ev = unione.filter((m) => m.ms === ms && TIPI_STATO.has(m.tipo) && m.tipo !== "verifica");
+    const storia = ev.map((m) => `${esc(m.op || "?")} ${hm(m.ts)} ${esc(cosa(m))}`).join("<br>");
+    const valido = ev.filter((m) => !idSospesi.has(m.id)).pop();
+    const esito = daDecidere.has(ms)
+      ? `<span class="pill move">Da decidere dopo l'unione</span>`
+      : `<span class="pill ok">Applicato: ${esc(valido ? cosa(valido) : "—")}</span>`;
+    return `<div class="item${daDecidere.has(ms) ? " s-move" : ""}"><span class="t">${esc(S.nodi.get(ms) ? etichetta(ms) : [nodo(ms)?.art, nodo(ms)?.t].filter(Boolean).join(" – ") || ms)}</span>${esito}<span class="sub">${storia}</span></div>`;
+  });
+  const n = conflitti.filter((ms) => daDecidere.has(ms)).length;
+  return `${n ? `<p class="muted">Per <b>${n}</b> di questi decidi tu dopo l'unione, nel riquadro <b>Spostamenti da verificare</b> in prima pagina (Approva / Scarta). Per gli altri vale l'ultima modifica.</p>` : `<p class="muted">Per tutti vale l'ultima modifica in ordine di tempo.</p>`}
+    <div class="list">${righe.join("")}</div>`;
+}
 function proponiUnione(d, nomeFile) {
   if (!S.dati) return toast("Prima importa il file dati, poi unisci le modifiche", true);
   const { nuove, gia, conflitti } = analizzaUnione(d);
@@ -1220,8 +1314,8 @@ function proponiUnione(d, nomeFile) {
     <p class="muted">${esc(nomeFile || "")}<br>Operatore <b>${esc(d.operatore || "—")}</b> · esportato il ${esc(quando)}</p>
     <div class="panel">
       <p><b>${nuove.length}</b> modifiche nuove da aggiungere · ${gia} già presenti su questo telefono (ignorate)</p>
-      ${conflitti.length ? `<p class="pill move" style="white-space:normal">${conflitti.length} asset cambiati sia qui sia nel file: vale l'ultima modifica in ordine di tempo</p>
-        <p class="muted">${conflitti.slice(0, 6).map((ms) => esc(etichetta(ms))).join("<br>")}${conflitti.length > 6 ? "<br>…" : ""}</p>` : ""}
+      ${conflitti.length ? `<p class="pill move" style="white-space:normal">${conflitti.length} asset cambiati sia qui sia nel file: ecco cosa succede a ciascuno</p>
+        ${esitiConflitti(conflitti, nuove)}` : ""}
       ${fonteDiversa ? `<p class="pill miss" style="white-space:normal">Il file è stato fatto su un altro export MAINSIM (${esc(d.fonte)}; qui: ${esc(S.dati.fonte)}). Alcuni codici potrebbero non corrispondere.</p>` : ""}
       ${ignoti ? `<p class="pill miss" style="white-space:normal">${ignoti} modifiche riguardano asset che non sono nel file dati di questo telefono.</p>` : ""}
     </div>
@@ -1250,8 +1344,11 @@ function proponiUnione(d, nomeFile) {
       S.mod = S.mod.concat(nuove).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
       await idb.set("mod", S.mod);
       ricostruisci(); aggiornaSync();
-      chiudiSheet(); render();
-      toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
+      chiudiSheet(); S.view = "home"; S.post = null; render();
+      if ((S.sospesi || []).length) {
+        toast("Unite " + nuove.length + " modifiche · " + S.sospesi.length + " spostamenti da decidere qui sotto");
+        const box = $("#sospesi"); if (box) box.scrollIntoView({ block: "start" });
+      } else toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
     });
   async function sostituisci() {
     S.mod = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts).map((m) => ({ ...m, op: m.op || d.operatore || "" }))
@@ -1531,7 +1628,7 @@ function scanCampo(sel, titolo) {
 
 /* ---------- eventi ---------- */
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato],[data-dismetti],[data-da-assegnare],[data-sosp-ok],[data-sosp-no]");
+  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato],[data-dismetti],[data-da-assegnare],[data-sosp-ok],[data-sosp-no],[data-albero]");
   if (!t) return;
   if (t.closest("#sheet")) { if (t.dataset.act && sheetHandler) { e.preventDefault(); sheetHandler(t.dataset.act); } return; }
   if (t.dataset.dismetti) return dismetti(t.dataset.dismetti);
@@ -1546,6 +1643,16 @@ document.addEventListener("click", async (e) => {
   }
   if (t.dataset.gruppo) { const g = t.dataset.gruppo; S.aperti.has(g) ? S.aperti.delete(g) : S.aperti.add(g); return render(); }
   if (t.dataset.anomApri) return apriAnomalia(t.dataset.anomApri);
+  if (t.dataset.albero) {
+    const ms = t.dataset.albero, y = t.getBoundingClientRect().top;
+    if (S.alberoSoloNuovi) { S.alberoSoloNuovi = false; apriRamiNuovi(); }
+    S.alberoAperti.has(ms) ? S.alberoAperti.delete(ms) : S.alberoAperti.add(ms);
+    render();
+    // tiene la riga toccata allo stesso punto dello schermo
+    const el = document.querySelector(`.nodo-freccia[data-albero="${CSS.escape(ms)}"]`);
+    if (el) window.scrollBy(0, el.getBoundingClientRect().top - y);
+    return;
+  }
   if (t.dataset.sospOk || t.dataset.sospNo) {
     const rif = t.dataset.sospOk || t.dataset.sospNo;
     const x = (S.sospesi || []).find((y) => y.e.id === rif);
@@ -1575,6 +1682,9 @@ document.addEventListener("click", async (e) => {
     case "scan": apriScanner(S.post ? "Codice postazione o asset" : "Codice postazione"); break;
     case "cerca": S.view = "cerca"; render(); break;
     case "cerca-pulisci": S.cerca = ""; render(); break;
+    case "albero": S.view = "albero"; S.post = null; render(); window.scrollTo(0, 0); break;
+    case "albero-nuovi": S.alberoSoloNuovi = !S.alberoSoloNuovi; if (S.alberoSoloNuovi) apriRamiNuovi(); render(); break;
+    case "albero-chiudi": S.alberoSoloNuovi = false; S.alberoAperti = new Set(radiciAlbero()); render(); break;
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
