@@ -27,6 +27,8 @@
   }
 }
 * { box-sizing: border-box; }
+/* l'attributo hidden deve vincere sui display:grid/flex dei pannelli */
+[hidden] { display: none !important; }
 html, body { margin: 0; }
 body {
   background: var(--bg); color: var(--fg); font: 16px/1.4 var(--font);
@@ -121,7 +123,7 @@ label > span { font-weight: 600; }
 }
 .sheet .actions { display: grid; gap: 8px; }
 .toast {
-  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(90px + env(safe-area-inset-bottom, 0px)); z-index: 60;
+  position: fixed; left: 50%; transform: translateX(-50%); top: calc(64px + env(safe-area-inset-top, 0px)); z-index: 60;
   background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; max-width: 92vw; font-weight: 600; text-align: center;
 }
 .toast.bad { background: var(--bad); color: #fff; }

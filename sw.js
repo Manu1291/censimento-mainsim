@@ -1,5 +1,5 @@
 /* Cache dell'app per l'uso offline in reparto. Aumentare VERSIONE a ogni rilascio. */
-const VERSIONE = "censimento-v1";
+const VERSIONE = "censimento-v2";
 const FILE = ["./", "index.html", "styles.css", "app.js", "lib/zxing.min.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(VERSIONE).then((c) => c.addAll(FILE)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {

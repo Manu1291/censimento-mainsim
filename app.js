@@ -410,8 +410,22 @@ function render() {
   return renderHome(app);
 }
 
+/* ---------- installazione ---------- */
+let promptInstall = null;
+const installata = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); promptInstall = e; render(); });
+window.addEventListener("appinstalled", () => { promptInstall = null; toast("App installata"); render(); });
+function bloccoInstalla() {
+  if (installata()) return "";
+  if (promptInstall) return `<button class="btn primary block" data-act="installa">Installa l'app sul telefono</button>`;
+  if (isIOS()) return `<p class="muted">Per installarla su iPhone: tocca <b>Condividi</b> in Safari, poi <b>Aggiungi alla schermata Home</b>.</p>`;
+  return `<p class="muted">Per installarla: menu ⋮ del browser → <b>Installa app</b> (o <b>Aggiungi a schermata Home</b>).</p>`;
+}
+
 function renderVuoto(app) {
   app.innerHTML = `
+    ${bloccoInstalla() ? `<div class="panel">${bloccoInstalla()}</div>` : ""}
     <h1>Carica i dati MAINSIM</h1>
     <div class="panel">
       <p>Importa il file <span class="code">dati_censimento_AAAAMMGG.json</span> preparato dall'export ASSET di MAINSIM. I dati restano solo su questo telefono.</p>
@@ -448,6 +462,7 @@ function renderHome(app) {
         <button class="btn grow" data-act="esporta">Esporta</button>
       </div>
       <button class="btn small" data-act="importa">Importa un nuovo file dati</button>
+      ${bloccoInstalla()}
     </div>`;
 }
 
@@ -578,32 +593,66 @@ async function apriScanner(titolo, modo = "flusso", campo = null) {
   $("#scanner").hidden = false;
   const video = $("#scan-video");
   try {
-    if ("BarcodeDetector" in window) {
-      const supp = await BarcodeDetector.getSupportedFormats();
-      const det = new BarcodeDetector({ formats: FORMATI.filter((f) => supp.includes(f)) });
-      SC.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
-      video.srcObject = SC.stream; await video.play();
-      SC.timer = setInterval(async () => {
-        if (SC.pausa || video.readyState < 2) return;
-        try { const r = await det.detect(video); if (r.length) letto(r[0].rawValue); } catch (_) {}
-      }, 150);
-    } else if (window.ZXing) {
-      const hints = new Map();
-      const F = ZXing.BarcodeFormat;
-      hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.QR_CODE, F.DATA_MATRIX, F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.ITF, F.UPC_A, F.CODABAR]);
-      hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
-      SC.reader = new ZXing.BrowserMultiFormatReader(hints, 200);
-      await SC.reader.decodeFromConstraints({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } }, video, (res) => {
-        if (res && !SC.pausa) letto(res.getText());
-      });
-      SC.stream = video.srcObject;
-    } else throw new Error("nessun lettore");
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("nessuna fotocamera");
+    SC.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    video.srcObject = SC.stream;
+    await video.play();
     impostaTorcia();
+    const decodifica = await creaDecodificatore();
+    let occupato = false;
+    SC.timer = setInterval(async () => {
+      if (SC.pausa || occupato || video.readyState < 2 || !video.videoWidth) return;
+      occupato = true;
+      try { const testo = await decodifica(video); if (testo) letto(testo); } catch (_) {}
+      occupato = false;
+    }, 200);
   } catch (e) {
     $("#scan-last").textContent = e && e.name === "NotAllowedError" ? "Permesso fotocamera negato: abilitalo nelle impostazioni del browser. Puoi comunque scrivere il codice qui sotto."
       : "Fotocamera non disponibile su questo dispositivo. Scrivi il codice qui sotto o usa una pistola barcode.";
   }
 }
+/* Restituisce una funzione (video) => testo|null.
+   Usa il BarcodeDetector nativo se legge QR e DataMatrix (Chrome Android), altrimenti ZXing su un fotogramma copiato in un canvas,
+   alternando la zona centrale (codici piccoli) e l'inquadratura intera. */
+async function creaDecodificatore() {
+  if ("BarcodeDetector" in window) {
+    try {
+      const supp = await BarcodeDetector.getSupportedFormats();
+      if (supp.includes("qr_code") && supp.includes("data_matrix")) {
+        const det = new BarcodeDetector({ formats: FORMATI.filter((f) => supp.includes(f)) });
+        return async (video) => { const r = await det.detect(video); return r.length ? r[0].rawValue : null; };
+      }
+    } catch (_) {}
+  }
+  if (!window.ZXing) throw new Error("libreria barcode non caricata");
+  const F = ZXing.BarcodeFormat;
+  const hints = new Map();
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.QR_CODE, F.DATA_MATRIX, F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.ITF, F.UPC_A, F.CODABAR]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  const reader = new ZXing.MultiFormatReader();
+  reader.setHints(hints);
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  let giro = 0;
+  return async (video) => {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const quota = giro++ % 2 === 0 ? 0.6 : 1;          // 60% centrale, poi intero
+    const cw = Math.round(vw * quota), ch = Math.round(vh * quota);
+    const sx = Math.round((vw - cw) / 2), sy = Math.round((vh - ch) / 2);
+    const k = Math.min(1, 1100 / Math.max(cw, ch));     // limita i pixel da analizzare sui telefoni
+    canvas.width = Math.round(cw * k); canvas.height = Math.round(ch * k);
+    ctx.drawImage(video, sx, sy, cw, ch, 0, 0, canvas.width, canvas.height);
+    try {
+      const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas)));
+      return reader.decodeWithState(bmp).getText();
+    } catch (_) {
+      return null;
+    } finally {
+      reader.reset();
+    }
+  };
+}
+
 function impostaTorcia() {
   const b = $("#scan-torch"); b.hidden = true;
   const tr = SC.stream && SC.stream.getVideoTracks ? SC.stream.getVideoTracks()[0] : null;
@@ -616,8 +665,6 @@ function impostaTorcia() {
 function chiudiScanner() {
   SC.aperto = false;
   clearInterval(SC.timer); SC.timer = null;
-  try { SC.reader && SC.reader.reset(); } catch (_) {}
-  SC.reader = null;
   if (SC.stream) SC.stream.getTracks().forEach((t) => t.stop());
   SC.stream = null; $("#scan-video").srcObject = null;
   $("#scanner").hidden = true;
@@ -656,6 +703,9 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.undo) return annulla(t.dataset.undo);
   switch (t.dataset.act) {
     case "importa": $("#file-import").click(); break;
+    case "installa":
+      if (promptInstall) { promptInstall.prompt(); try { await promptInstall.userChoice; } catch (_) {} promptInstall = null; render(); }
+      break;
     case "scan": apriScanner(S.post ? "Codice postazione o asset" : "Codice postazione"); break;
     case "cerca": S.view = "cerca"; render(); break;
     case "ultima": apriPostazione(S.conf.ultima); break;
