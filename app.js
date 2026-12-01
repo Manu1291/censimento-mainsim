@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 19, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 20, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -428,11 +428,11 @@ function schedaAsset(ms, avviso) {
     <p class="muted">${esc(n.cls || "")}${n.nuovo ? " · nuovo" : ""} · ${dove ? "in " + esc(S.nodi.get(dove).art || S.nodi.get(dove).t) : "nessuna postazione"}<br>${esc(percorso(ms))}</p>
     <label><span>Descrizione</span><input id="f-t" value="${esc(n.t)}" autocomplete="off"></label>
     <div class="sugg" id="f-t-sugg" hidden></div>
-    <label><span>Seriale</span><div class="field-scan"><input id="f-s" value="${esc(n.s)}" autocapitalize="characters"><button class="btn small" data-act="scan-s" type="button">Scansiona</button></div></label>
     <label><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}" autocomplete="off"></label>
     <div class="sugg" id="f-pr-sugg" hidden></div>
     <label><span>Modello</span><div class="field-scan"><input id="f-m" value="${esc(n.m)}" autocapitalize="characters" autocomplete="off"><button class="btn small" data-act="scan-m" type="button">Scansiona</button></div></label>
     <div class="sugg" id="f-m-sugg" hidden></div>
+    <label><span>Seriale</span><div class="field-scan"><input id="f-s" value="${esc(n.s)}" autocapitalize="characters"><button class="btn small" data-act="scan-s" type="button">Scansiona</button></div></label>
     <label><span>Stato</span><select id="f-st">${STATI.concat(STATI.includes(n.st) || !n.st ? [] : [n.st]).map((s) => `<option${s === n.st ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
     <label><span>Note</span><textarea id="f-nota" placeholder="es. etichetta rovinata, da ricodificare…">${esc(S.note.get(ms) || "")}</textarea></label>
     <div class="actions">
@@ -700,11 +700,11 @@ function formNuovoAsset(codice, copiaDa) {
     <label><span>Descrizione</span><input id="a-t" autocomplete="off"></label>
     <div class="sugg" id="a-t-sugg" hidden></div>
     <label><span>Classe</span><select id="a-cls">${CLASSI_ASSET.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
-    <label><span>Seriale</span><div class="field-scan"><input id="a-s" value="${esc(pn ? "" : codice || "")}" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-s">Scansiona</button></div></label>
     <label><span>Produttore</span><input id="a-pr" autocomplete="off"></label>
     <div class="sugg" id="a-pr-sugg" hidden></div>
     <label><span>Modello</span><div class="field-scan"><input id="a-m" autocapitalize="characters" autocomplete="off"><button class="btn small" type="button" data-act="scan-m">Scansiona</button></div></label>
     <div class="sugg" id="a-m-sugg" hidden></div>
+    <label><span>Seriale</span><div class="field-scan"><input id="a-s" value="${esc(pn ? "" : codice || "")}" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-s">Scansiona</button></div></label>
     <label><span>Note</span><textarea id="a-nota"></textarea></label>
     <div class="actions">
       <button class="btn primary" data-act="crea">Aggiungi</button>
@@ -986,10 +986,10 @@ function rigaAsset(ms, liv, arrivato) {
     <div class="asset-testa"><span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${pill}</div>
     ${padre ? `<p class="muted">dentro ${esc(padre.art || padre.t)}</p>` : ""}
     <dl class="dati">
-      ${campo("Seriale", n.s, true)}
-      ${campo("Stato", n.st)}
       ${campo("Produttore", n.pr)}
       ${campo("Modello", n.m, true)}
+      ${campo("Seriale", n.s, true)}
+      ${campo("Stato", n.st)}
       ${campo("Classe", n.cls)}
     </dl>
     ${S.note.get(ms) ? `<p class="nota"><b>Nota:</b> ${esc(S.note.get(ms))}</p>` : ""}
