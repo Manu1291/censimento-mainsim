@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 28, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 29, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1238,7 +1238,7 @@ function renderAlbero(app) {
       <span class="pill move">Spostato</span> <span class="pill ok">✓</span> postazione verificata</div>
     <div class="row">
       <button class="btn grow${S.alberoSoloNuovi ? " primary" : ""}" data-act="albero-nuovi"${totNuovi ? "" : " disabled"}>${S.alberoSoloNuovi ? "Mostra tutto" : `Solo i nuovi (${totNuovi})`}</button>
-      <button class="btn grow" data-act="albero-chiudi">Chiudi tutto</button>
+      ${S.alberoAperti.size ? `<button class="btn grow" data-act="albero-chiudi">Chiudi tutto</button>` : `<button class="btn grow" data-act="albero-apri">Apri tutto</button>`}
     </div>
     <div class="albero" id="albero">${righe.join("") || `<p class="muted">Nessun nodo.</p>`}</div>`;
 }
@@ -1749,7 +1749,9 @@ document.addEventListener("click", async (e) => {
     case "cerca-pulisci": S.cerca = ""; render(); break;
     case "albero": S.view = "albero"; S.post = null; render(); window.scrollTo(0, 0); break;
     case "albero-nuovi": S.alberoSoloNuovi = !S.alberoSoloNuovi; if (S.alberoSoloNuovi) apriRamiNuovi(); render(); break;
-    case "albero-chiudi": S.alberoSoloNuovi = false; S.alberoAperti = new Set(radiciAlbero()); render(); break;
+    // un solo pulsante: "Chiudi tutto" lascia solo le sedi chiuse, "Apri tutto" apre ogni ramo fino all'ultimo PN
+    case "albero-chiudi": S.alberoSoloNuovi = false; S.alberoAperti = new Set(); render(); break;
+    case "albero-apri": S.alberoSoloNuovi = false; S.alberoAperti = new Set([...S.figli.keys()].filter((k) => S.nodi.has(k))); render(); break;
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
