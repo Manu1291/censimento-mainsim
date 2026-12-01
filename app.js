@@ -241,11 +241,13 @@ function codiceIgnoto(codice) {
     <p>Il codice <b class="code">${esc(codice)}</b> non c'è nei dati MAINSIM caricati (né come codice ART né come seriale).</p>
     <div class="actions">
       ${qui ? `<button class="btn primary" data-act="asset">Nuovo asset in ${esc(qui.art || qui.t)}</button>` : ""}
+      ${qui ? `<button class="btn" data-act="assegna">Assegna come codice di ${esc(qui.art || qui.t)}</button>` : ""}
       <button class="btn${qui ? "" : " primary"}" data-act="post">Nuova postazione con questo codice</button>
       <button class="btn" data-act="chiudi">Annulla</button>
     </div>`, (act) => {
       chiudiSheet();
       if (act === "asset") formNuovoAsset(codice);
+      else if (act === "assegna") schedaPostazione(codice);
       else if (act === "post") formNuovaPostazione(codice);
       else riprendiScanner();
     });
@@ -351,6 +353,36 @@ function formNuovaPostazione(codice) {
     const k = q.value.toLowerCase();
     for (const o of sel.options) o.hidden = k && !o.textContent.toLowerCase().includes(k);
   });
+}
+
+function schedaPostazione(codiceLetto) {
+  pausaScanner();
+  const ms = S.post, p = S.nodi.get(ms);
+  const nuovoCodice = codiceLetto ? String(codiceLetto).toUpperCase().trim() : (p.art || "");
+  apriSheet(`
+    <h1>Modifica postazione</h1>
+    <p class="muted">${esc(percorso(ms))}${p.art ? `<br>Codice attuale: <b class="code">${esc(p.art)}</b>` : "<br>Oggi senza codice in MAINSIM"}</p>
+    <label><span>Codice postazione</span><div class="field-scan"><input id="p-art" value="${esc(nuovoCodice)}" autocapitalize="characters" placeholder="es. SM-020"><button class="btn small" type="button" data-act="scan-art">Scansiona</button></div></label>
+    <label><span>Nome</span><input id="p-t" value="${esc(p.t)}"></label>
+    <div class="actions">
+      <button class="btn primary" data-act="salva">Salva</button>
+      <button class="btn" data-act="chiudi">Annulla</button>
+    </div>`, async (act) => {
+      if (act === "scan-art") return scanCampo("#p-art", "Leggi il codice postazione");
+      if (act !== "salva") { chiudiSheet(); riprendiScanner(); return; }
+      const art = $("#p-art").value.trim().toUpperCase(), t = $("#p-t").value.trim();
+      if (!t) return toast("Il nome non può essere vuoto", true);
+      const altri = (S.perArt.get(norm(art)) || []).filter((x) => x !== ms);
+      if (art && altri.length) return toast(`Il codice ${art} è già usato da ${etichetta(altri[0])}`, true);
+      const campi = {};
+      if (art !== (p.art || "")) campi.art = art;
+      if (t !== (p.t || "")) campi.t = t;
+      if (Object.keys(campi).length) {
+        await registra({ tipo: "modifica", ms, campi, prima: Object.fromEntries(Object.keys(campi).map((k) => [k, p[k] || ""])) });
+        toast("Postazione aggiornata");
+      }
+      chiudiSheet(); render(); riprendiScanner();
+    });
 }
 
 function formNuovoAsset(codice) {
@@ -491,6 +523,7 @@ function renderPost(app) {
       ${L.length ? L.map((x) => rigaAsset(x.ms, x.liv, arrivati.includes(x.ms))).join("") : `<p class="muted">Nessun asset registrato in MAINSIM sotto questa postazione.</p>`}
     </div>
     <div class="actions" style="display:grid;gap:8px">
+      <button class="btn" data-act="mod-post">Modifica codice / nome postazione</button>
       <button class="btn" data-act="nuovo-asset">Aggiungi asset non in MAINSIM</button>
       ${daFare ? `<button class="btn danger" data-act="tutti-mancanti">Segna i ${daFare} non verificati come mancanti</button>` : ""}
       <button class="btn primary" data-act="post-ok"${S.postOk.has(S.post) ? " disabled" : ""}>Postazione verificata</button>
@@ -711,6 +744,7 @@ document.addEventListener("click", async (e) => {
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
+    case "mod-post": schedaPostazione(""); break;
     case "mod": S.view = "mod"; render(); break;
     case "esporta": esporta(); break;
     case "home": S.view = "home"; S.post = null; render(); break;
