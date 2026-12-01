@@ -80,7 +80,9 @@ function feedback(ok = true) {
 function ricostruisci() {
   S.nodi = new Map();
   for (const n of S.dati?.nodi || []) S.nodi.set(n.ms, { ...n });
-  S.verificati = new Map(); S.mancanti = new Map(); S.postOk = new Set();
+  S.verificati = new Map(); S.mancanti = new Map(); S.postOk = new Set(); S.rinviate = new Set();
+  S._anom = null;
+  if (S.dati && !S._anomBase) S._anomBase = new Set(calcolaAnomalie(new Map(S.dati.nodi.map((n) => [n.ms, n]))).map((a) => a.k));
   for (const m of S.mod) {
     const n = S.nodi.get(m.ms);
     switch (m.tipo) {
@@ -102,6 +104,9 @@ function ricostruisci() {
         break;
       case "postazione_verificata":
         S.postOk.add(m.post);
+        break;
+      case "anomalia_rinviata":
+        S.rinviate.add(m.chiave);
         break;
     }
   }
@@ -164,6 +169,67 @@ async function annulla(id) {
 }
 function aggiornaSync() {
   $("#sync").textContent = S.mod.length ? S.mod.length + " modifiche" : "";
+}
+
+/* ---------- anomalie anagrafiche ---------- */
+const RE_REPARTI = /^REPARTO (SMT|THT|COLLAUDI|CABLAGGI|LOGISTICA)/i;
+const RE_COD_ASSET = /^(MAC|ATT|STR)\d{4}$/;
+const RE_COD_POST = /^[A-Z]{2}-\d{3}$/;
+const SERIALI_FINTI = /^(SN)*0*\d{0,3}$|^(NA|N\/?A|XX+|-+|SN ?XXX|SN ?SN ?\d{3})$/i;
+const GRUPPI_ANOM = [
+  ["post-doppio", "Codice postazione usato più volte", "Assegna un codice diverso a una delle postazioni."],
+  ["post-senza", "Postazione senza codice", "Apri la postazione e usa \"Modifica codice\" (o leggi l'etichetta)."],
+  ["post-formato", "Codice postazione non nel formato XX-000", "Correggi il codice dalla postazione."],
+  ["mac-senza", "Macchina (MAC) senza postazione", "Vai nella postazione dove si trova e scansionala: l'app chiede di spostarla."],
+  ["sede", "Asset appeso direttamente alla sede", "Scansionalo nella postazione dove si trova."],
+  ["art-doppio", "Stesso codice ART su più asset", "Verifica sull'oggetto quale dei due tiene il codice."],
+  ["classe", "Codice MAC ma classe non Macchinario", "Da correggere in MAINSIM (classe Macchinario)."],
+  ["senza-art", "Asset senza codice ART sotto una postazione", "Etichettalo o correggi il codice dalla scheda asset."],
+  ["seriale", "Stesso seriale su asset diversi", "Leggi il seriale sugli oggetti e correggi quello sbagliato."],
+];
+function calcolaAnomalie(nodi) {
+  const figli = new Map();
+  for (const n of nodi.values()) { if (!figli.has(n.prt)) figli.set(n.prt, []); figli.get(n.prt).push(n.ms); }
+  const su = (n) => { const out = []; let x = n, g = 0; while (x && x.prt && g++ < 40) { x = nodi.get(x.prt); if (x) out.push(x); } return out; };
+  const attivo = (n) => n.st !== "Cancellato" && n.st !== "Dismesso";
+  const inPerimetro = (n) => su(n).some((a) => a.cls === "Dipartimento" && RE_REPARTI.test(a.t || ""));
+  const postDi = (n) => su(n).find(isPost) || null;
+  const foglia = (p) => !(figli.get(p.ms) || []).some((c) => isPost(nodi.get(c)));
+  const out = [];
+  const add = (g, ms, t) => out.push({ g, ms, t, k: g + ":" + ms.join(",") });
+  const perCod = new Map(), perSer = new Map();
+  for (const n of nodi.values()) {
+    if (!attivo(n)) continue;
+    if (isPost(n)) {
+      if (!inPerimetro(n) || !foglia(n)) continue;
+      const a = String(n.art || "").toUpperCase();
+      if (!a || /XXX/.test(a) || a === String(n.t || "").toUpperCase()) add("post-senza", [n.ms], (n.t || "") + (a ? ` (codice "${a}")` : ""));
+      else if (!RE_COD_POST.test(a)) add("post-formato", [n.ms], `${a} – ${n.t || ""}`);
+      if (a && !/XXX/.test(a)) { const k = "P" + norm(a); if (!perCod.has(k)) perCod.set(k, []); perCod.get(k).push(n.ms); }
+      continue;
+    }
+    if (isStruttura(n)) continue;
+    const art = String(n.art || "").toUpperCase();
+    if (RE_COD_ASSET.test(art)) { const k = "A" + art; if (!perCod.has(k)) perCod.set(k, []); perCod.get(k).push(n.ms); }
+    const padre = nodi.get(n.prt);
+    // aree ESD, impianti e strumenti condivisi stanno giustamente a livello di sede
+    if (padre && padre.cls === "Sede" && (n.cls === "Attrezzatura" || n.cls === "Macchinario") && !/^AREA ESD/i.test(n.t || "")) add("sede", [n.ms], `${art || "senza codice"} – ${n.t || ""}`);
+    if (art.startsWith("MAC") && n.cls && n.cls !== "Macchinario") add("classe", [n.ms], `${art} – ${n.t || ""} (classe ${n.cls})`);
+    if (!inPerimetro(n)) continue;
+    const post = postDi(n);
+    if (art.startsWith("MAC") && !post) add("mac-senza", [n.ms], `${art} – ${n.t || ""}`);
+    const contenitore = (!art && (figli.get(n.ms) || []).length > 0) || /^(slot|so[c]?ket)\s*\d+$/i.test(String(n.t || "").trim()); // posizioni interne dei banchi
+    if (post && !RE_COD_ASSET.test(art) && !contenitore && n.cls !== "Monitor" && n.cls !== "PC" && !/BARCODE/i.test(n.t || "")) add("senza-art", [n.ms], `${art ? '"' + art + '"' : "senza codice"} – ${n.t || ""}`);
+    const s = String(n.s || "").trim();
+    if (RE_COD_ASSET.test(art) && s.length >= 5 && !SERIALI_FINTI.test(s) && !/^(DA|PROXIMA)-/i.test(s)) { const k = norm(s); if (!perSer.has(k)) perSer.set(k, []); perSer.get(k).push(n.ms); }
+  }
+  for (const [k, L] of perCod) if (L.length > 1) add(k[0] === "P" ? "post-doppio" : "art-doppio", L, k.slice(1) + ": " + L.map((ms) => nodi.get(ms).t).join(" | "));
+  for (const [k, L] of perSer) if (L.length > 1 && new Set(L.map((ms) => nodi.get(ms).art)).size > 1) add("seriale", L, "S/N " + nodi.get(L[0]).s + ": " + L.map((ms) => nodi.get(ms).art).join(", "));
+  return out;
+}
+function anomalie() {
+  if (!S._anom) S._anom = calcolaAnomalie(S.nodi);
+  return S._anom;
 }
 
 /* ---------- interpretazione codici ---------- */
@@ -485,6 +551,7 @@ function renderHome(app) {
       ${S.conf.ultima && S.nodi.get(S.conf.ultima) ? `<button class="btn" data-act="ultima">Riapri ${esc(etichetta(S.conf.ultima))}</button>` : ""}
       <button class="btn" data-act="nuova-post">Nuova postazione</button>
     </div>
+    ${pannelloAnomalie()}
     <div class="panel">
       <h2>Dati e modifiche</h2>
       <p class="muted">Fonte: ${esc(S.dati.fonte)} · generato ${esc(String(S.dati.generato || "").replace("T", " "))} · ${S.dati.nodi.length} asset</p>
@@ -496,6 +563,47 @@ function renderHome(app) {
       <button class="btn small" data-act="importa">Importa un nuovo file dati</button>
       ${bloccoInstalla()}
     </div>`;
+}
+
+S.aperti = new Set();
+function pannelloAnomalie() {
+  const A = anomalie();
+  const chiavi = new Set(A.map((a) => a.k));
+  const risolte = [...(S._anomBase || [])].filter((k) => !chiavi.has(k)).length;
+  const attive = A.filter((a) => !S.rinviate.has(a.k));
+  const rinviate = A.filter((a) => S.rinviate.has(a.k));
+  const riga = (a, rinv) => {
+    const dove = a.ms.length === 1 ? percorso(a.ms[0]) : "";
+    return `<div class="item">
+      <span class="t">${esc(a.t)}</span>
+      <span class="row">${a.ms.slice(0, 3).map((ms) => `<button class="btn small" data-anom-apri="${esc(ms)}">Apri${a.ms.length > 1 ? " " + esc(S.nodi.get(ms)?.art || "") : ""}</button>`).join("")}
+        ${rinv ? `<button class="btn small" data-anom-riprendi="${esc(a.k)}">Riprendi</button>` : `<button class="btn small" data-anom-rinvia="${esc(a.k)}">Rinvia</button>`}</span>
+      ${dove ? `<span class="sub">${esc(dove)}</span>` : ""}</div>`;
+  };
+  const blocco = (id, titolo, L, aiuto, rinv) => {
+    if (!L.length) return "";
+    const aperto = S.aperti.has(id);
+    return `<button class="item${rinv ? "" : " s-move"}" data-gruppo="${esc(id)}"><span class="t">${esc(titolo)}</span><span class="pill${rinv ? "" : " move"}">${L.length}</span>
+      ${aperto && aiuto ? `<span class="sub">${esc(aiuto)}</span>` : ""}</button>
+      ${aperto ? `<div class="list">${L.slice(0, 60).map((a) => riga(a, rinv)).join("")}${L.length > 60 ? `<p class="muted">… e altre ${L.length - 60}</p>` : ""}</div>` : ""}`;
+  };
+  return `<div class="panel">
+    <h2>Anomalie MAINSIM (${attive.length})</h2>
+    <p class="muted">Calcolate dai dati caricati. Risolte con l'app: <b>${risolte}</b>${rinviate.length ? ` · rinviate: <b>${rinviate.length}</b>` : ""}. Tocca un gruppo per vedere l'elenco.</p>
+    <div class="list">
+      ${GRUPPI_ANOM.map(([g, titolo, aiuto]) => blocco(g, titolo, attive.filter((a) => a.g === g), aiuto, false)).join("")}
+      ${blocco("__rinviate", "Rinviate", rinviate, "", true)}
+    </div>
+    ${attive.length ? "" : `<p class="pill ok">Nessuna anomalia aperta</p>`}
+  </div>`;
+}
+function apriAnomalia(ms) {
+  const n = S.nodi.get(ms);
+  if (!n) return;
+  if (isPost(n)) return apriPostazione(ms);
+  const p = postazioneDi(ms);
+  if (p) { apriPostazione(p); return schedaAsset(ms); }
+  schedaAsset(ms, "Non è in nessuna postazione: apri la postazione dove si trova e scansionalo per spostarlo lì.");
 }
 
 function renderPost(app) {
@@ -566,7 +674,7 @@ function risultatiCerca() {
       <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato.</p>`;
 }
 
-const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata" };
+const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata" };
 function renderMod(app) {
   const L = [...S.mod].reverse();
   app.innerHTML = `
@@ -580,6 +688,7 @@ function renderMod(app) {
       const det = m.tipo === "sposta" ? `${etichetta(m.ms)} → ${etichetta(m.a)}`
         : m.tipo === "modifica" ? `${etichetta(m.ms)}: ${Object.entries(m.campi).map(([k, v]) => `${k} "${m.prima?.[k] || ""}" → "${v}"`).join(", ")}`
         : m.tipo === "postazione_verificata" ? etichetta(m.post)
+        : m.tipo === "anomalia_rinviata" ? m.testo || m.chiave
         : m.tipo === "verifica" || m.tipo === "mancante" ? `${etichetta(m.ms)} in ${etichetta(m.post)}`
         : etichetta(m.ms);
       return `<div class="item"><span class="t">${esc(NOMI_MOD[m.tipo] || m.tipo)}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
@@ -610,7 +719,7 @@ async function importa(file) {
     const d = JSON.parse(await file.text());
     if (d.formato !== "censimento-mainsim/1" || !Array.isArray(d.nodi)) throw new Error("formato");
     if (S.mod.length && S.dati && d.fonte !== S.dati.fonte) toast("Attenzione: hai " + S.mod.length + " modifiche fatte su dati diversi. Esportale prima di continuare.", true);
-    S.dati = d; await idb.set("dati", d);
+    S.dati = d; S._anomBase = null; await idb.set("dati", d);
     ricostruisci(); S.view = "home"; render(); toast("Caricati " + d.nodi.length + " asset");
   } catch (_) { toast("File non valido: serve il dati_censimento_*.json creato da crea_dati.py", true); }
 }
@@ -728,9 +837,21 @@ function scanCampo(sel, titolo) {
 
 /* ---------- eventi ---------- */
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo]");
+  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi]");
   if (!t) return;
   if (t.closest("#sheet")) { if (t.dataset.act && sheetHandler) { e.preventDefault(); sheetHandler(t.dataset.act); } return; }
+  if (t.dataset.gruppo) { const g = t.dataset.gruppo; S.aperti.has(g) ? S.aperti.delete(g) : S.aperti.add(g); return render(); }
+  if (t.dataset.anomApri) return apriAnomalia(t.dataset.anomApri);
+  if (t.dataset.anomRinvia) {
+    const a = anomalie().find((x) => x.k === t.dataset.anomRinvia);
+    await registra({ tipo: "anomalia_rinviata", chiave: t.dataset.anomRinvia, testo: a ? a.t : "" });
+    toast("Anomalia rinviata"); return render();
+  }
+  if (t.dataset.anomRiprendi) {
+    const m = S.mod.find((x) => x.tipo === "anomalia_rinviata" && x.chiave === t.dataset.anomRiprendi);
+    if (m) return annulla(m.id);
+    return;
+  }
   if (t.dataset.asset) return schedaAsset(t.dataset.asset);
   if (t.dataset.post) return apriPostazione(t.dataset.post);
   if (t.dataset.undo) return annulla(t.dataset.undo);
