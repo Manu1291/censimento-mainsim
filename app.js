@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 6, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 7, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -452,6 +452,42 @@ function schedaPostazione(codiceLetto) {
     });
 }
 
+function aggiungiEsistente() {
+  pausaScanner();
+  const qui = S.nodi.get(S.post);
+  apriSheet(`
+    <h1>Aggiungi asset già in MAINSIM</h1>
+    <p class="muted">In <b class="code">${esc(qui.art || "")}</b> ${esc(qui.t)}. Cerca per codice ART, descrizione, seriale o modello: anche asset di altre postazioni o categorie.</p>
+    <input id="e-q" autocomplete="off" placeholder="es. ATT1234, stampante, SC200…">
+    <div class="list" id="e-res"><p class="muted">Scrivi almeno 2 caratteri.</p></div>
+    <button class="btn" data-act="chiudi">Chiudi</button>`, (act) => {
+      chiudiSheet();
+      if (act.startsWith("pick:")) gestisciAsset(act.slice(5), "ricerca");
+      else riprendiScanner();
+    });
+}
+function risultatiEsistente() {
+  const k = $("#e-q").value.trim().toLowerCase();
+  const box = $("#e-res");
+  if (k.length < 2) { box.innerHTML = `<p class="muted">Scrivi almeno 2 caratteri.</p>`; return; }
+  const out = [];
+  for (const n of S.nodi.values()) {
+    if (isPost(n) || isStruttura(n) || n.st === "Cancellato") continue;
+    const testo = [n.art, n.t, n.s, n.m, n.pr].filter(Boolean).join(" ").toLowerCase();
+    if (!testo.includes(k)) continue;
+    out.push(n);
+    if (out.length >= 40) break;
+  }
+  box.innerHTML = out.map((n) => {
+    const dove = postazioneDi(n.ms);
+    const qui = dove === S.post;
+    const pos = dove ? `in ${S.nodi.get(dove).art || S.nodi.get(dove).t}` : (percorso(n.ms) ? "in " + percorso(n.ms) : "senza posizione");
+    return `<button class="item${qui ? " s-ok" : dove ? " s-move" : ""}" data-act="pick:${esc(n.ms)}">
+      <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${qui ? `<span class="pill ok">Già qui</span>` : ""}
+      <span class="sub">${esc([n.pr, n.m].filter(Boolean).join(" "))}${n.s ? " · S/N " + esc(n.s) : ""} · ${esc(pos)}</span></button>`;
+  }).join("") || `<p class="muted">Nessun asset trovato.</p>`;
+}
+
 function formNuovoAsset(codice) {
   pausaScanner();
   const qui = S.nodi.get(S.post);
@@ -672,6 +708,7 @@ function renderPost(app) {
     </div>
     <div class="actions" style="display:grid;gap:8px">
       <button class="btn" data-act="mod-post">Modifica codice / nome postazione</button>
+      <button class="btn" data-act="aggiungi-esistente">Aggiungi asset già in MAINSIM</button>
       <button class="btn" data-act="nuovo-asset">Aggiungi asset non in MAINSIM</button>
       ${daFare ? `<button class="btn danger" data-act="tutti-mancanti">Segna i ${daFare} non verificati come mancanti</button>` : ""}
       <button class="btn primary" data-act="post-ok"${S.postOk.has(S.post) ? " disabled" : ""}>Postazione verificata</button>
@@ -931,6 +968,7 @@ document.addEventListener("click", async (e) => {
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
+    case "aggiungi-esistente": aggiungiEsistente(); break;
     case "mod-post": schedaPostazione(""); break;
     case "mod": S.view = "mod"; render(); break;
     case "esporta": esporta(); break;
@@ -955,6 +993,7 @@ document.addEventListener("click", async (e) => {
 document.addEventListener("input", (e) => {
   if (e.target.id === "h-op") { S.conf.operatore = e.target.value.trim(); idb.set("conf", S.conf); }
   if (e.target.id === "c-q") { S.cerca = e.target.value; risultatiCerca(); }
+  if (e.target.id === "e-q") risultatiEsistente();
 });
 document.addEventListener("submit", (e) => {
   if (e.target.id === "k-form") { e.preventDefault(); const v = $("#k-in").value; $("#k-in").value = ""; suCodice(v); }
