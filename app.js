@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 21, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 22, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -372,10 +372,70 @@ function produttoreDelModello(mod) {
   const p = contaValori([...S.nodi.values()].filter((n) => (n.m || "").trim().toLowerCase() === k).map((n) => n.pr));
   return p.length === 1 ? p[0] : "";
 }
-function descrizioniModello(prod, mod) {
-  const km = (mod || "").trim().toLowerCase(), kp = (prod || "").trim().toLowerCase();
-  if (!km) return [];
-  return contaValori([...S.nodi.values()].filter((n) => (n.m || "").trim().toLowerCase() === km && (!kp || (n.pr || "").trim().toLowerCase() === kp)).map((n) => n.t));
+// Descrizioni dal catalogo MAINSIM, in ordine di somiglianza:
+// 3 = stesso modello · 2 = modello simile (es. XD5-43TK e XD5-43TK/BEG) · 1 = stesso produttore · 0.5 = solo testo scritto
+const normMod = (v) => (v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+function modelliSimili(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [c, l] = a.length < b.length ? [a, b] : [b, a];
+  if (c.length >= 4 && l.startsWith(c)) return true;
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i >= 5;
+}
+function descrizioniSuggerite(prod, mod, testo, escludi) {
+  const kp = (prod || "").trim().toLowerCase(), km = normMod(mod);
+  const parole = (testo || "").toLowerCase().split(/\s+/).filter((w) => w.length >= 2);
+  const g = new Map();
+  for (const n of S.nodi.values()) {
+    if (n.ms === escludi || isPost(n)) continue;
+    const t = (n.t || "").trim(); if (!t) continue;
+    const np = (n.pr || "").trim().toLowerCase(), nm = normMod(n.m);
+    let sc = 0;
+    if (km && nm === km && (!kp || np === kp)) sc = 3;
+    else if (km && modelliSimili(km, nm) && (!kp || np === kp)) sc = 2;
+    else if (kp && np === kp) sc = 1;
+    if (parole.length) {
+      const tl = t.toLowerCase();
+      if (!parole.every((w) => tl.includes(w))) continue;
+      if (!sc) sc = 0.5;
+    }
+    if (!sc) continue;
+    const k = t.toLowerCase(), e = g.get(k) || { sc: 0, n: 0, grafie: new Map() };
+    e.sc = Math.max(e.sc, sc); e.n++; e.grafie.set(t, (e.grafie.get(t) || 0) + 1); g.set(k, e);
+  }
+  return [...g.values()].sort((a, b) => b.sc - a.sc || b.n - a.n)
+    .map((e) => ({ v: [...e.grafie].sort((a, b) => b[1] - a[1])[0][0], sc: e.sc, n: e.n }));
+}
+// Campo Descrizione: mentre lo usi mostra fino a 8 descrizioni del catalogo (filtrate da ciò che scrivi);
+// a campo chiuso segnala solo la descrizione standard dello stesso modello, se diversa da quella scritta.
+function collegaDescrizione(selT, pr, m, escludi) {
+  const inp = $(selT), box = $(selT + "-sugg");
+  if (!inp || !box) return () => {};
+  let digitato = false;
+  const disegna = (L, tit) => {
+    box.innerHTML = L.length ? `<span class="sugg-tit">${esc(tit)}</span>` + L.map((x, i) =>
+      `<button type="button" class="chip${x.sc >= 2 && i === 0 ? " chip-top" : ""}" data-sugg="${esc(x.v)}">${esc(x.v)} <small class="muted">${x.n}</small></button>`).join("") : "";
+    box.hidden = !L.length;
+  };
+  const mostra = (attivo) => {
+    const q = inp.value.trim().toLowerCase();
+    const L = descrizioniSuggerite(pr.value, m.value, digitato ? inp.value : "", escludi);
+    if (attivo) return disegna(L.filter((x) => x.v.toLowerCase() !== q).slice(0, 8), "Usate in MAINSIM:");
+    const forti = L.filter((x) => x.sc >= 2);
+    if (!forti.length || forti[0].v.toLowerCase() === q) return disegna([], "");
+    disegna(forti.filter((x) => x.v.toLowerCase() !== q).slice(0, 3), "Stesso modello:");
+  };
+  inp.addEventListener("input", () => { digitato = true; mostra(true); });
+  inp.addEventListener("focus", () => mostra(true));
+  inp.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== inp) { digitato = false; mostra(false); } }, 250));
+  box.addEventListener("pointerdown", (e) => e.preventDefault());
+  box.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sugg]"); if (!b) return;
+    e.stopPropagation();
+    inp.value = b.dataset.sugg; digitato = false; box.hidden = true;
+  });
+  return () => mostra(document.activeElement === inp);
 }
 // opz.scelto(v): dopo la scelta · opz.tutti: non filtra per il testo scritto · opz.titolo: etichetta davanti ai pulsanti
 // opz.standard: se il valore scritto è già il primo (il più usato) non propone alternative
@@ -404,10 +464,10 @@ function collegaSuggerimenti(sel, fonte, opz = {}) {
   return mostra;
 }
 // Produttore → modelli di quel produttore → descrizione usata per quel modello
-function collegaProduttoreModello(selPr, selM, selT) {
+function collegaProduttoreModello(selPr, selM, selT, escludi) {
   const pr = $(selPr), m = $(selM);
   if (!pr || !m) return;
-  const mostraDesc = selT ? collegaSuggerimenti(selT, () => descrizioniModello(pr.value, m.value), { tutti: true, standard: true, max: 3, titolo: "Stesso modello:" }) : () => {};
+  const mostraDesc = selT ? collegaDescrizione(selT, pr, m, escludi) : () => {};
   const completaProduttore = (v) => { if (!pr.value.trim()) { const p = produttoreDelModello(v); if (p) pr.value = p; } };
   collegaSuggerimenti(selPr, produttoriCatalogo, { scelto: () => { m.focus(); mostraDesc(); } });
   collegaSuggerimenti(selM, () => modelliCatalogo(pr.value), { scelto: (v) => { completaProduttore(v); mostraDesc(); } });
@@ -513,7 +573,7 @@ function schedaAsset(ms, avviso) {
       await azioneStato(act);
       fine();
     });
-  collegaProduttoreModello("#f-pr", "#f-m", "#f-t");
+  collegaProduttoreModello("#f-pr", "#f-m", "#f-t", ms);
 }
 
 function opzioniPadre() {
