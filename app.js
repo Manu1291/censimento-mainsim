@@ -1,0 +1,712 @@
+"use strict";
+/* Censimento MAINSIM — app di campo.
+   Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
+   Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
+
+const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
+const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
+const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
+const RE_ART = /(MAC|ATT|STR)\d{4}/;
+const RE_POST = /\b[A-Z]{2}-\d{3}\b/;
+
+const S = {
+  dati: null,        // file importato
+  mod: [],           // registro modifiche
+  conf: {},          // operatore, dispositivo, ultima postazione
+  nodi: new Map(),   // vista corrente: base + modifiche
+  figli: new Map(),
+  perArt: new Map(),
+  perSer: new Map(),
+  verificati: new Map(), // ms asset -> ms postazione
+  mancanti: new Map(),
+  postOk: new Set(),
+  view: "home",
+  post: null,
+  cerca: "",
+};
+
+/* ---------- IndexedDB ---------- */
+const idb = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open("censimento-mainsim", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  get(k) {
+    return new Promise((res, rej) => {
+      const q = this.db.transaction("kv").objectStore("kv").get(k);
+      q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+    });
+  },
+  set(k, v) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction("kv", "readwrite");
+      t.objectStore("kv").put(v, k);
+      t.oncomplete = () => res(); t.onerror = () => rej(t.error);
+    });
+  },
+};
+
+/* ---------- utilità ---------- */
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const norm = (v) => String(v ?? "").toUpperCase().replace(/[\s\-_.\/]/g, "");
+const isPost = (n) => !!n && (n.cls === "Postazione" || String(n.cls || "").startsWith("Post"));
+const isStruttura = (n) => STRUTTURA.has(n.cls);
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).slice(0, 12);
+const ora = () => new Date().toISOString();
+
+let toastTimer;
+function toast(msg, bad) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast" + (bad ? " bad" : ""); t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), bad ? 4500 : 2200);
+}
+function feedback(ok = true) {
+  try { navigator.vibrate && navigator.vibrate(ok ? 60 : [80, 60, 80]); } catch (_) {}
+  try {
+    const ctx = feedback.ctx || (feedback.ctx = new (window.AudioContext || window.webkitAudioContext)());
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = ok ? 1400 : 300; g.gain.value = 0.08;
+    o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + (ok ? 0.08 : 0.25));
+  } catch (_) {}
+}
+
+/* ---------- modello ---------- */
+function ricostruisci() {
+  S.nodi = new Map();
+  for (const n of S.dati?.nodi || []) S.nodi.set(n.ms, { ...n });
+  S.verificati = new Map(); S.mancanti = new Map(); S.postOk = new Set();
+  for (const m of S.mod) {
+    const n = S.nodi.get(m.ms);
+    switch (m.tipo) {
+      case "nuova_postazione":
+      case "nuovo_asset":
+        S.nodi.set(m.ms, { ms: m.ms, nuovo: true, st: "In servizio", ...m.dati });
+        break;
+      case "sposta":
+        if (n) n.prt = m.a;
+        break;
+      case "modifica":
+        if (n) Object.assign(n, m.campi);
+        break;
+      case "verifica":
+        S.verificati.set(m.ms, m.post); S.mancanti.delete(m.ms);
+        break;
+      case "mancante":
+        S.mancanti.set(m.ms, m.post); S.verificati.delete(m.ms);
+        break;
+      case "postazione_verificata":
+        S.postOk.add(m.post);
+        break;
+    }
+  }
+  S.figli = new Map(); S.perArt = new Map(); S.perSer = new Map();
+  const add = (map, k, v) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
+  for (const n of S.nodi.values()) {
+    add(S.figli, n.prt, n.ms);
+    add(S.perArt, norm(n.art), n.ms);
+    if (n.s && norm(n.s).length >= 4) add(S.perSer, norm(n.s), n.ms);
+  }
+}
+function postazioneDi(ms) {
+  let n = S.nodi.get(ms), guard = 0;
+  while (n && n.prt && guard++ < 40) {
+    n = S.nodi.get(n.prt);
+    if (isPost(n)) return n.ms;
+  }
+  return null;
+}
+function percorso(ms) {
+  const out = []; let n = S.nodi.get(ms), guard = 0;
+  while (n && n.prt && guard++ < 40) { n = S.nodi.get(n.prt); if (n) out.unshift(n.t || n.art || ""); }
+  return out.slice(1).join(" › ");
+}
+function etichetta(ms) {
+  const n = S.nodi.get(ms);
+  if (!n) return ms;
+  return [n.art, n.t].filter(Boolean).join(" – ");
+}
+function attesi(post) {
+  const out = [];
+  const visita = (ms, liv) => {
+    for (const c of S.figli.get(ms) || []) {
+      const n = S.nodi.get(c);
+      if (!n || isPost(n)) continue;
+      const contenitore = !n.art && (S.figli.get(c) || []).length > 0; // es. "Slot 1" dentro un banco
+      if (!isStruttura(n) && !contenitore && n.st !== "Cancellato") out.push({ ms: c, liv });
+      visita(c, liv + 1);
+    }
+  };
+  visita(post, 0);
+  return out;
+}
+function statoAsset(ms, post) {
+  if (S.mancanti.get(ms) === post) return "miss";
+  if (S.verificati.get(ms) === post) return "ok";
+  return "";
+}
+async function registra(m) {
+  m.id = uid(); m.ts = ora(); m.op = S.conf.operatore || "";
+  S.mod.push(m);
+  await idb.set("mod", S.mod);
+  ricostruisci();
+  aggiornaSync();
+}
+async function annulla(id) {
+  S.mod = S.mod.filter((m) => m.id !== id);
+  await idb.set("mod", S.mod);
+  ricostruisci(); aggiornaSync(); render();
+}
+function aggiornaSync() {
+  $("#sync").textContent = S.mod.length ? S.mod.length + " modifiche" : "";
+}
+
+/* ---------- interpretazione codici ---------- */
+function risolvi(codice) {
+  const c = String(codice || "").trim();
+  if (!c) return { tipo: "vuoto" };
+  const prove = [norm(c)];
+  const a = c.toUpperCase().match(RE_ART); if (a) prove.push(norm(a[0]));
+  const p = c.toUpperCase().match(RE_POST); if (p) prove.push(norm(p[0]));
+  for (const k of prove) {
+    const hit = (S.perArt.get(k) || []).filter((ms) => S.nodi.get(ms)?.st !== "Cancellato");
+    if (hit.length) return { tipo: isPost(S.nodi.get(hit[0])) ? "post" : "asset", ms: hit, via: "codice" };
+  }
+  const ser = (S.perSer.get(norm(c)) || []).filter((ms) => !isPost(S.nodi.get(ms)));
+  if (ser.length) return { tipo: "asset", ms: ser, via: "seriale" };
+  return { tipo: "ignoto", codice: c.toUpperCase().match(RE_ART)?.[0] || c };
+}
+
+async function suCodice(codice) {
+  const r = risolvi(codice);
+  if (r.tipo === "vuoto") return;
+  if (r.tipo === "post") {
+    feedback(true);
+    if (r.ms.length > 1) return scegli("Più postazioni con questo codice", r.ms, (ms) => apriPostazione(ms));
+    return apriPostazione(r.ms[0]);
+  }
+  if (r.tipo === "asset") {
+    feedback(true);
+    if (r.ms.length > 1) return scegli(`Più asset con questo ${r.via}`, r.ms, (ms) => gestisciAsset(ms, r.via));
+    return gestisciAsset(r.ms[0], r.via);
+  }
+  feedback(false);
+  pausaScanner();
+  codiceIgnoto(r.codice);
+}
+
+async function gestisciAsset(ms, via) {
+  if (!S.post) { pausaScanner(); return schedaAsset(ms, "Prima apri una postazione per associare gli asset."); }
+  const dove = postazioneDi(ms);
+  if (dove === S.post) {
+    if (statoAsset(ms, S.post) !== "ok") await registra({ tipo: "verifica", ms, post: S.post });
+    toast("✓ " + etichetta(ms) + (via === "seriale" ? " (da seriale)" : ""));
+    ultimoLetto("✓ " + etichetta(ms));
+    render();
+    return;
+  }
+  pausaScanner();
+  const n = S.nodi.get(ms);
+  const qui = S.nodi.get(S.post);
+  const oggi = dove ? `<b class="code">${esc(S.nodi.get(dove).art || "")}</b> ${esc(S.nodi.get(dove).t)}<br><span class="muted">${esc(percorso(dove))}</span>`
+                    : `nessuna postazione<br><span class="muted">${esc(percorso(ms) || "senza posizione")}</span>`;
+  apriSheet(`
+    <h1>Spostare l'asset?</h1>
+    <p><b class="code">${esc(n.art || "")}</b> ${esc(n.t)}${n.s ? `<br><span class="muted">S/N ${esc(n.s)}</span>` : ""}</p>
+    <div class="panel"><p class="muted">Oggi in MAINSIM è in</p><p>${oggi}</p></div>
+    <div class="panel"><p class="muted">L'hai trovato in</p><p><b class="code">${esc(qui.art || "")}</b> ${esc(qui.t)}</p></div>
+    <div class="actions">
+      <button class="btn primary" data-act="sposta">Sposta qui</button>
+      <button class="btn" data-act="scheda">Apri scheda asset</button>
+      <button class="btn" data-act="chiudi">Non spostare</button>
+    </div>`, async (act) => {
+      if (act === "sposta") {
+        await registra({ tipo: "sposta", ms, da: n.prt || "", a: S.post });
+        await registra({ tipo: "verifica", ms, post: S.post });
+        chiudiSheet(); toast("Spostato in " + (qui.art || qui.t)); render(); riprendiScanner();
+      } else if (act === "scheda") { chiudiSheet(); schedaAsset(ms); }
+      else { chiudiSheet(); riprendiScanner(); }
+    });
+}
+
+function codiceIgnoto(codice) {
+  const qui = S.post ? S.nodi.get(S.post) : null;
+  apriSheet(`
+    <h1>Codice non trovato</h1>
+    <p>Il codice <b class="code">${esc(codice)}</b> non c'è nei dati MAINSIM caricati (né come codice ART né come seriale).</p>
+    <div class="actions">
+      ${qui ? `<button class="btn primary" data-act="asset">Nuovo asset in ${esc(qui.art || qui.t)}</button>` : ""}
+      <button class="btn${qui ? "" : " primary"}" data-act="post">Nuova postazione con questo codice</button>
+      <button class="btn" data-act="chiudi">Annulla</button>
+    </div>`, (act) => {
+      chiudiSheet();
+      if (act === "asset") formNuovoAsset(codice);
+      else if (act === "post") formNuovaPostazione(codice);
+      else riprendiScanner();
+    });
+}
+
+function scegli(titolo, lista, fn) {
+  pausaScanner();
+  apriSheet(`<h1>${esc(titolo)}</h1><div class="list">${lista.map((ms) =>
+    `<button class="item" data-act="${esc(ms)}"><span class="t">${esc(etichetta(ms))}</span><span class="sub">${esc(percorso(ms))}</span></button>`).join("")}</div>
+    <button class="btn" data-act="__chiudi">Annulla</button>`, (act) => {
+      chiudiSheet();
+      if (act !== "__chiudi") fn(act); else riprendiScanner();
+    });
+}
+
+/* ---------- schede e moduli ---------- */
+let sheetHandler = null;
+function apriSheet(html, handler) {
+  $("#sheet").innerHTML = html; sheetHandler = handler; $("#modal").hidden = false;
+  const f = $("#sheet").querySelector("input,select,textarea"); if (f) setTimeout(() => f.focus(), 50);
+}
+function chiudiSheet() { $("#modal").hidden = true; $("#sheet").innerHTML = ""; sheetHandler = null; }
+
+function schedaAsset(ms, avviso) {
+  const n = S.nodi.get(ms);
+  const dove = postazioneDi(ms);
+  const st = S.post ? statoAsset(ms, S.post) : "";
+  apriSheet(`
+    ${avviso ? `<p class="pill move">${esc(avviso)}</p>` : ""}
+    <h1><span class="code">${esc(n.art || "senza codice")}</span></h1>
+    <p class="muted">${esc(n.cls || "")}${n.nuovo ? " · nuovo" : ""} · ${dove ? "in " + esc(S.nodi.get(dove).art || S.nodi.get(dove).t) : "nessuna postazione"}<br>${esc(percorso(ms))}</p>
+    <label><span>Descrizione</span><input id="f-t" value="${esc(n.t)}"></label>
+    <label><span>Seriale</span><div class="field-scan"><input id="f-s" value="${esc(n.s)}" autocapitalize="characters"><button class="btn small" data-act="scan-s" type="button">Scansiona</button></div></label>
+    <div class="row">
+      <label class="grow"><span>Modello</span><input id="f-m" value="${esc(n.m)}"></label>
+      <label class="grow"><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}"></label>
+    </div>
+    <label><span>Stato</span><select id="f-st">${STATI.concat(STATI.includes(n.st) || !n.st ? [] : [n.st]).map((s) => `<option${s === n.st ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+    <div class="actions">
+      <button class="btn primary" data-act="salva">Salva modifiche</button>
+      ${S.post && dove === S.post ? `<div class="row">
+        <button class="btn grow" data-act="ok"${st === "ok" ? " disabled" : ""}>✓ Presente</button>
+        <button class="btn danger grow" data-act="manca"${st === "miss" ? " disabled" : ""}>✗ Manca</button></div>` : ""}
+      ${S.post && dove !== S.post ? `<button class="btn" data-act="sposta">Sposta in ${esc(S.nodi.get(S.post).art || "postazione aperta")}</button>` : ""}
+      <button class="btn" data-act="chiudi">Chiudi</button>
+    </div>`, async (act) => {
+      if (act === "scan-s") return scanCampo("#f-s", "Leggi il seriale");
+      if (act === "salva") {
+        const campi = {};
+        for (const [k, sel] of [["t", "#f-t"], ["s", "#f-s"], ["m", "#f-m"], ["pr", "#f-pr"], ["st", "#f-st"]]) {
+          const v = $(sel).value.trim();
+          if (v !== (n[k] || "")) campi[k] = v;
+        }
+        if (Object.keys(campi).length) { await registra({ tipo: "modifica", ms, campi, prima: Object.fromEntries(Object.keys(campi).map((k) => [k, n[k] || ""])) }); toast("Modifiche salvate"); }
+        chiudiSheet(); render(); riprendiScanner(); return;
+      }
+      if (act === "ok") await registra({ tipo: "verifica", ms, post: S.post });
+      if (act === "manca") await registra({ tipo: "mancante", ms, post: S.post });
+      if (act === "sposta") { await registra({ tipo: "sposta", ms, da: n.prt || "", a: S.post }); await registra({ tipo: "verifica", ms, post: S.post }); }
+      chiudiSheet(); render(); riprendiScanner();
+    });
+}
+
+function opzioniPadre() {
+  const L = [];
+  for (const n of S.nodi.values()) {
+    if (n.cls === "Dipartimento" || n.cls === "Linea di produzione" || n.cls === "Sede" || (isPost(n) && (S.figli.get(n.ms) || []).some((c) => isPost(S.nodi.get(c))))) {
+      L.push({ ms: n.ms, txt: (percorso(n.ms) ? percorso(n.ms) + " › " : "") + n.t });
+    }
+  }
+  return L.sort((a, b) => a.txt.localeCompare(b.txt, "it"));
+}
+function classiPostazione() {
+  const set = new Set();
+  for (const n of S.nodi.values()) if (isPost(n) && n.cls !== "Postazione") set.add(n.cls);
+  return [...set].sort();
+}
+
+function formNuovaPostazione(codice) {
+  pausaScanner();
+  const padreDefault = S.post ? S.nodi.get(S.post).prt : "";
+  apriSheet(`
+    <h1>Nuova postazione</h1>
+    <label><span>Codice postazione</span><div class="field-scan"><input id="n-art" value="${esc(String(codice || "").toUpperCase())}" autocapitalize="characters" placeholder="es. CO-067"><button class="btn small" type="button" data-act="scan-art">Scansiona</button></div></label>
+    <label><span>Nome</span><input id="n-t" placeholder="es. POSTAZIONE EOL"></label>
+    <label><span>Classe</span><select id="n-cls">${classiPostazione().map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
+    <label><span>Sotto (reparto / linea)</span><input id="n-padre-q" placeholder="Filtra…"><select id="n-prt" size="6">${opzioniPadre().map((o) => `<option value="${esc(o.ms)}"${o.ms === padreDefault ? " selected" : ""}>${esc(o.txt)}</option>`).join("")}</select></label>
+    <div class="actions">
+      <button class="btn primary" data-act="crea">Crea e apri</button>
+      <button class="btn" data-act="chiudi">Annulla</button>
+    </div>`, async (act) => {
+      if (act === "scan-art") return scanCampo("#n-art", "Leggi il codice postazione");
+      if (act !== "crea") { chiudiSheet(); riprendiScanner(); return; }
+      const art = $("#n-art").value.trim().toUpperCase(), t = $("#n-t").value.trim(), prt = $("#n-prt").value;
+      if (!art || !t || !prt) return toast("Compila codice, nome e posizione", true);
+      if ((S.perArt.get(norm(art)) || []).length) return toast("Il codice " + art + " esiste già", true);
+      const ms = "N-" + uid();
+      await registra({ tipo: "nuova_postazione", ms, dati: { art, t, cls: $("#n-cls").value, prt } });
+      chiudiSheet(); apriPostazione(ms); toast("Postazione " + art + " creata");
+    });
+  const q = $("#n-padre-q"), sel = $("#n-prt");
+  q.addEventListener("input", () => {
+    const k = q.value.toLowerCase();
+    for (const o of sel.options) o.hidden = k && !o.textContent.toLowerCase().includes(k);
+  });
+}
+
+function formNuovoAsset(codice) {
+  pausaScanner();
+  const qui = S.nodi.get(S.post);
+  const pn = String(codice || "").toUpperCase().match(RE_ART)?.[0] || "";
+  apriSheet(`
+    <h1>Nuovo asset</h1>
+    <p class="muted">In <b class="code">${esc(qui.art || "")}</b> ${esc(qui.t)}</p>
+    <label><span>Codice ART (MAC / ATT / STR)</span><div class="field-scan"><input id="a-art" value="${esc(pn)}" autocapitalize="characters" placeholder="lascia vuoto se non etichettato"><button class="btn small" type="button" data-act="scan-art">Scansiona</button></div></label>
+    <label><span>Descrizione</span><input id="a-t"></label>
+    <label><span>Classe</span><select id="a-cls">${CLASSI_ASSET.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
+    <label><span>Seriale</span><div class="field-scan"><input id="a-s" value="${esc(pn ? "" : codice || "")}" autocapitalize="characters"><button class="btn small" type="button" data-act="scan-s">Scansiona</button></div></label>
+    <div class="row">
+      <label class="grow"><span>Modello</span><input id="a-m"></label>
+      <label class="grow"><span>Produttore</span><input id="a-pr"></label>
+    </div>
+    <div class="actions">
+      <button class="btn primary" data-act="crea">Aggiungi</button>
+      <button class="btn" data-act="chiudi">Annulla</button>
+    </div>`, async (act) => {
+      if (act === "scan-art") return scanCampo("#a-art", "Leggi il codice ART");
+      if (act === "scan-s") return scanCampo("#a-s", "Leggi il seriale");
+      if (act !== "crea") { chiudiSheet(); riprendiScanner(); return; }
+      const art = $("#a-art").value.trim().toUpperCase(), t = $("#a-t").value.trim();
+      if (!t) return toast("Scrivi almeno la descrizione", true);
+      if (art && (S.perArt.get(norm(art)) || []).length) return toast("Il codice " + art + " esiste già: scansionalo per spostarlo", true);
+      const ms = "N-" + uid();
+      const dati = { art, t, cls: $("#a-cls").value, s: $("#a-s").value.trim(), m: $("#a-m").value.trim(), pr: $("#a-pr").value.trim(), prt: S.post };
+      await registra({ tipo: "nuovo_asset", ms, dati });
+      await registra({ tipo: "verifica", ms, post: S.post });
+      chiudiSheet(); render(); toast("Asset aggiunto"); riprendiScanner();
+    });
+}
+
+/* ---------- viste ---------- */
+function apriPostazione(ms) {
+  S.post = ms; S.conf.ultima = ms; idb.set("conf", S.conf);
+  S.view = "post"; render(); ultimoLetto("Postazione " + etichetta(ms));
+  window.scrollTo(0, 0);
+}
+function contaPostazioni() {
+  let tot = 0, ok = 0;
+  for (const n of S.nodi.values()) if (isPost(n) && !(S.figli.get(n.ms) || []).some((c) => isPost(S.nodi.get(c)))) { tot++; if (S.postOk.has(n.ms)) ok++; }
+  return { tot, ok };
+}
+
+function render() {
+  const app = $("#app");
+  const cur = $("#cur-post");
+  if (S.post && S.nodi.get(S.post)) { cur.hidden = false; cur.textContent = etichetta(S.post); } else cur.hidden = true;
+  $("#fab-scan").hidden = !S.dati || S.view === "mod";
+  if (!S.dati) return renderVuoto(app);
+  if (S.view === "post" && S.post) return renderPost(app);
+  if (S.view === "cerca") return renderCerca(app);
+  if (S.view === "mod") return renderMod(app);
+  return renderHome(app);
+}
+
+function renderVuoto(app) {
+  app.innerHTML = `
+    <h1>Carica i dati MAINSIM</h1>
+    <div class="panel">
+      <p>Importa il file <span class="code">dati_censimento_AAAAMMGG.json</span> preparato dall'export ASSET di MAINSIM. I dati restano solo su questo telefono.</p>
+      <label><span>Il tuo nome (compare nelle modifiche esportate)</span><input id="h-op" value="${esc(S.conf.operatore || "")}" placeholder="es. M. Di Mario"></label>
+      <button class="btn primary block" data-act="importa">Importa file dati</button>
+    </div>`;
+}
+
+function renderHome(app) {
+  const p = contaPostazioni();
+  const sp = S.mod.filter((m) => m.tipo === "sposta").length;
+  const nuovi = S.mod.filter((m) => m.tipo === "nuovo_asset" || m.tipo === "nuova_postazione").length;
+  app.innerHTML = `
+    <div class="stats">
+      <div class="stat"><b>${p.ok}/${p.tot}</b><span>postazioni verificate</span></div>
+      <div class="stat"><b>${S.verificati.size}</b><span>asset verificati</span></div>
+      <div class="stat"><b>${sp + nuovi}</b><span>spostati / nuovi</span></div>
+    </div>
+    <div class="panel">
+      <p>Scansiona il codice di una <b>postazione</b> per aprirla, poi i codici <b>ART</b> o i <b>seriali</b> degli asset che trovi lì. Se un asset risulta altrove, l'app chiede se spostarlo.</p>
+      <div class="row">
+        <button class="btn primary grow" data-act="scan">Scansiona</button>
+        <button class="btn grow" data-act="cerca">Cerca postazione</button>
+      </div>
+      ${S.conf.ultima && S.nodi.get(S.conf.ultima) ? `<button class="btn" data-act="ultima">Riapri ${esc(etichetta(S.conf.ultima))}</button>` : ""}
+      <button class="btn" data-act="nuova-post">Nuova postazione</button>
+    </div>
+    <div class="panel">
+      <h2>Dati e modifiche</h2>
+      <p class="muted">Fonte: ${esc(S.dati.fonte)} · generato ${esc(String(S.dati.generato || "").replace("T", " "))} · ${S.dati.nodi.length} asset</p>
+      <label><span>Operatore</span><input id="h-op" value="${esc(S.conf.operatore || "")}"></label>
+      <div class="row">
+        <button class="btn grow" data-act="mod">Modifiche (${S.mod.length})</button>
+        <button class="btn grow" data-act="esporta">Esporta</button>
+      </div>
+      <button class="btn small" data-act="importa">Importa un nuovo file dati</button>
+    </div>`;
+}
+
+function renderPost(app) {
+  const p = S.nodi.get(S.post);
+  const L = attesi(S.post);
+  const arrivati = S.mod.filter((m) => m.tipo === "sposta" && m.a === S.post).map((m) => m.ms);
+  const ok = L.filter((x) => statoAsset(x.ms, S.post) === "ok").length;
+  const miss = L.filter((x) => statoAsset(x.ms, S.post) === "miss").length;
+  const daFare = L.length - ok - miss;
+  app.innerHTML = `
+    <div>
+      <p class="muted">${esc(percorso(S.post))}</p>
+      <h1><span class="code">${esc(p.art || "senza codice")}</span> ${esc(p.t)}</h1>
+      <p class="row" style="margin-top:6px">
+        ${S.postOk.has(S.post) ? `<span class="pill ok">Postazione verificata</span>` : ""}
+        ${p.nuovo ? `<span class="pill new">Nuova</span>` : ""}
+        <span class="pill ok">${ok} presenti</span><span class="pill miss">${miss} mancanti</span><span class="pill">${daFare} da verificare</span>
+      </p>
+    </div>
+    <form class="row" id="k-form">
+      <input id="k-in" class="grow" autocomplete="off" autocapitalize="characters" placeholder="Scrivi o leggi con pistola: codice ART o seriale">
+      <button class="btn" type="submit">OK</button>
+    </form>
+    <div class="list">
+      ${L.length ? L.map((x) => rigaAsset(x.ms, x.liv, arrivati.includes(x.ms))).join("") : `<p class="muted">Nessun asset registrato in MAINSIM sotto questa postazione.</p>`}
+    </div>
+    <div class="actions" style="display:grid;gap:8px">
+      <button class="btn" data-act="nuovo-asset">Aggiungi asset non in MAINSIM</button>
+      ${daFare ? `<button class="btn danger" data-act="tutti-mancanti">Segna i ${daFare} non verificati come mancanti</button>` : ""}
+      <button class="btn primary" data-act="post-ok"${S.postOk.has(S.post) ? " disabled" : ""}>Postazione verificata</button>
+      <button class="btn" data-act="home">Chiudi postazione</button>
+    </div>`;
+}
+function rigaAsset(ms, liv, arrivato) {
+  const n = S.nodi.get(ms);
+  const st = statoAsset(ms, S.post);
+  const cls = n.nuovo ? "s-new" : arrivato ? "s-move" : st === "ok" ? "s-ok" : st === "miss" ? "s-miss" : "";
+  const pill = n.nuovo ? `<span class="pill new">Nuovo</span>` : st === "ok" ? `<span class="pill ok">✓ Presente</span>` : st === "miss" ? `<span class="pill miss">✗ Manca</span>` : `<span class="pill">Da verificare</span>`;
+  const sub = [n.cls, [n.pr, n.m].filter(Boolean).join(" "), n.s ? "S/N " + n.s : ""].filter(Boolean).join(" · ");
+  return `<button class="item ${cls}" data-asset="${esc(ms)}" style="margin-left:${Math.min(liv, 3) * 14}px">
+    <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${pill}
+    <span class="sub">${esc(sub)}${arrivato ? " · spostato qui" : ""}</span></button>`;
+}
+
+function renderCerca(app) {
+  app.innerHTML = `
+    <h1>Cerca</h1>
+    <input id="c-q" value="${esc(S.cerca)}" placeholder="Codice, nome postazione, linea o asset">
+    <div class="list" id="c-res"></div>`;
+  risultatiCerca();
+  $("#c-q").focus();
+}
+function risultatiCerca() {
+  const k = S.cerca.toLowerCase().trim();
+  const out = [];
+  for (const n of S.nodi.values()) {
+    if (out.length >= 80) break;
+    const testo = ((n.art || "") + " " + (n.t || "") + " " + (n.s || "")).toLowerCase();
+    if (k ? testo.includes(k) || (isPost(n) && percorso(n.ms).toLowerCase().includes(k)) : isPost(n)) {
+      if (!k && (S.figli.get(n.ms) || []).some((c) => isPost(S.nodi.get(c)))) continue;
+      out.push(n);
+    }
+  }
+  out.sort((a, b) => (isPost(b) - isPost(a)) || percorso(a.ms).localeCompare(percorso(b.ms), "it") || String(a.art).localeCompare(String(b.art)));
+  $("#c-res").innerHTML = out.map((n) => `<button class="item ${S.postOk.has(n.ms) ? "s-ok" : ""}" data-${isPost(n) ? "post" : "asset"}="${esc(n.ms)}">
+      <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${isPost(n) ? `<span class="pill${S.postOk.has(n.ms) ? " ok" : ""}">${S.postOk.has(n.ms) ? "Verificata" : "Postazione"}</span>` : ""}
+      <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato.</p>`;
+}
+
+const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata" };
+function renderMod(app) {
+  const L = [...S.mod].reverse();
+  app.innerHTML = `
+    <h1>Modifiche (${S.mod.length})</h1>
+    <div class="row">
+      <button class="btn primary grow" data-act="esporta">Esporta file</button>
+      <button class="btn grow" data-act="home">Indietro</button>
+    </div>
+    <p class="muted">Esporta il file e mettilo nella cartella del progetto: da lì si prepara l'import MAINSIM. Dopo l'export le modifiche restano sul telefono finché non le svuoti.</p>
+    <div class="list">${L.map((m) => {
+      const det = m.tipo === "sposta" ? `${etichetta(m.ms)} → ${etichetta(m.a)}`
+        : m.tipo === "modifica" ? `${etichetta(m.ms)}: ${Object.entries(m.campi).map(([k, v]) => `${k} "${m.prima?.[k] || ""}" → "${v}"`).join(", ")}`
+        : m.tipo === "postazione_verificata" ? etichetta(m.post)
+        : m.tipo === "verifica" || m.tipo === "mancante" ? `${etichetta(m.ms)} in ${etichetta(m.post)}`
+        : etichetta(m.ms);
+      return `<div class="item"><span class="t">${esc(NOMI_MOD[m.tipo] || m.tipo)}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
+        <span class="sub">${esc(det)} · ${esc(new Date(m.ts).toLocaleString("it-IT"))}</span></div>`;
+    }).join("")}</div>
+    ${S.mod.length ? `<button class="btn danger" data-act="svuota">Svuota modifiche (dopo l'export)</button>` : ""}`;
+}
+
+/* ---------- export / import ---------- */
+async function esporta() {
+  if (!S.mod.length) return toast("Nessuna modifica da esportare", true);
+  const d = new Date(), pad = (x) => String(x).padStart(2, "0");
+  const nome = `modifiche_censimento_${(S.conf.operatore || "operatore").replace(/[^\w]+/g, "_")}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  const corpo = JSON.stringify({ formato: "censimento-mainsim-modifiche/1", fonte: S.dati.fonte, generato_dati: S.dati.generato,
+    operatore: S.conf.operatore || "", dispositivo: S.conf.dispositivo, esportato: ora(), modifiche: S.mod }, null, 1);
+  const file = new File([corpo], nome, { type: "application/json" });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nome }); S.conf.esportato = S.mod.length; idb.set("conf", S.conf); return; }
+  } catch (e) { if (e && e.name === "AbortError") return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file); a.download = nome; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  S.conf.esportato = S.mod.length; idb.set("conf", S.conf);
+  toast("File salvato: " + nome);
+}
+async function importa(file) {
+  try {
+    const d = JSON.parse(await file.text());
+    if (d.formato !== "censimento-mainsim/1" || !Array.isArray(d.nodi)) throw new Error("formato");
+    if (S.mod.length && S.dati && d.fonte !== S.dati.fonte) toast("Attenzione: hai " + S.mod.length + " modifiche fatte su dati diversi. Esportale prima di continuare.", true);
+    S.dati = d; await idb.set("dati", d);
+    ricostruisci(); S.view = "home"; render(); toast("Caricati " + d.nodi.length + " asset");
+  } catch (_) { toast("File non valido: serve il dati_censimento_*.json creato da crea_dati.py", true); }
+}
+
+/* ---------- scanner ---------- */
+const SC = { stream: null, timer: null, reader: null, modo: "flusso", campo: null, ultimo: "", ultimoTs: 0, pausa: false, aperto: false };
+const FORMATI = ["qr_code", "data_matrix", "code_128", "code_39", "code_93", "ean_13", "ean_8", "itf", "upc_a", "codabar"];
+
+async function apriScanner(titolo, modo = "flusso", campo = null) {
+  SC.modo = modo; SC.campo = campo; SC.pausa = false; SC.aperto = true;
+  $("#scan-title").textContent = titolo || "Inquadra il codice";
+  $("#scan-last").textContent = "";
+  $("#scanner").hidden = false;
+  const video = $("#scan-video");
+  try {
+    if ("BarcodeDetector" in window) {
+      const supp = await BarcodeDetector.getSupportedFormats();
+      const det = new BarcodeDetector({ formats: FORMATI.filter((f) => supp.includes(f)) });
+      SC.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+      video.srcObject = SC.stream; await video.play();
+      SC.timer = setInterval(async () => {
+        if (SC.pausa || video.readyState < 2) return;
+        try { const r = await det.detect(video); if (r.length) letto(r[0].rawValue); } catch (_) {}
+      }, 150);
+    } else if (window.ZXing) {
+      const hints = new Map();
+      const F = ZXing.BarcodeFormat;
+      hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.QR_CODE, F.DATA_MATRIX, F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.ITF, F.UPC_A, F.CODABAR]);
+      hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      SC.reader = new ZXing.BrowserMultiFormatReader(hints, 200);
+      await SC.reader.decodeFromConstraints({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } }, video, (res) => {
+        if (res && !SC.pausa) letto(res.getText());
+      });
+      SC.stream = video.srcObject;
+    } else throw new Error("nessun lettore");
+    impostaTorcia();
+  } catch (e) {
+    $("#scan-last").textContent = e && e.name === "NotAllowedError" ? "Permesso fotocamera negato: abilitalo nelle impostazioni del browser. Puoi comunque scrivere il codice qui sotto."
+      : "Fotocamera non disponibile su questo dispositivo. Scrivi il codice qui sotto o usa una pistola barcode.";
+  }
+}
+function impostaTorcia() {
+  const b = $("#scan-torch"); b.hidden = true;
+  const tr = SC.stream && SC.stream.getVideoTracks ? SC.stream.getVideoTracks()[0] : null;
+  const caps = tr && tr.getCapabilities ? tr.getCapabilities() : {};
+  if (caps.torch) {
+    b.hidden = false; let on = false;
+    b.onclick = async () => { on = !on; try { await tr.applyConstraints({ advanced: [{ torch: on }] }); } catch (_) {} };
+  }
+}
+function chiudiScanner() {
+  SC.aperto = false;
+  clearInterval(SC.timer); SC.timer = null;
+  try { SC.reader && SC.reader.reset(); } catch (_) {}
+  SC.reader = null;
+  if (SC.stream) SC.stream.getTracks().forEach((t) => t.stop());
+  SC.stream = null; $("#scan-video").srcObject = null;
+  $("#scanner").hidden = true;
+}
+function pausaScanner() { if (SC.aperto) { SC.pausa = true; $("#scanner").hidden = true; } }
+function riprendiScanner() { if (SC.aperto && SC.modo === "flusso") { SC.pausa = false; $("#scanner").hidden = false; } else if (SC.aperto) chiudiScanner(); }
+function ultimoLetto(t) { const el = $("#scan-last"); if (el) el.textContent = t; }
+
+function letto(codice) {
+  codice = String(codice || "").trim();
+  if (!codice) return;
+  const now = Date.now();
+  if (codice === SC.ultimo && now - SC.ultimoTs < 2500) return;
+  SC.ultimo = codice; SC.ultimoTs = now;
+  if (SC.modo === "campo") {
+    feedback(true);
+    const el = $(SC.campo); if (el) { el.value = codice; el.dispatchEvent(new Event("input")); }
+    chiudiScanner(); $("#modal").hidden = false;
+    return;
+  }
+  suCodice(codice);
+}
+function scanCampo(sel, titolo) {
+  $("#modal").hidden = true;
+  if (SC.aperto) chiudiScanner();
+  apriScanner(titolo, "campo", sel);
+}
+
+/* ---------- eventi ---------- */
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo]");
+  if (!t) return;
+  if (t.closest("#sheet")) { if (t.dataset.act && sheetHandler) { e.preventDefault(); sheetHandler(t.dataset.act); } return; }
+  if (t.dataset.asset) return schedaAsset(t.dataset.asset);
+  if (t.dataset.post) return apriPostazione(t.dataset.post);
+  if (t.dataset.undo) return annulla(t.dataset.undo);
+  switch (t.dataset.act) {
+    case "importa": $("#file-import").click(); break;
+    case "scan": apriScanner(S.post ? "Codice postazione o asset" : "Codice postazione"); break;
+    case "cerca": S.view = "cerca"; render(); break;
+    case "ultima": apriPostazione(S.conf.ultima); break;
+    case "nuova-post": formNuovaPostazione(""); break;
+    case "nuovo-asset": formNuovoAsset(""); break;
+    case "mod": S.view = "mod"; render(); break;
+    case "esporta": esporta(); break;
+    case "home": S.view = "home"; S.post = null; render(); break;
+    case "post-ok": await registra({ tipo: "postazione_verificata", post: S.post }); toast("Postazione verificata"); render(); break;
+    case "tutti-mancanti":
+      apriSheet(`<h1>Segnare come mancanti?</h1><p>Tutti gli asset di questa postazione non ancora verificati verranno segnati come mancanti.</p>
+        <div class="actions"><button class="btn danger" data-act="si">Sì, segna mancanti</button><button class="btn" data-act="no">Annulla</button></div>`, async (a) => {
+          if (a === "si") for (const x of attesi(S.post)) if (!statoAsset(x.ms, S.post)) await registra({ tipo: "mancante", ms: x.ms, post: S.post });
+          chiudiSheet(); render();
+        });
+      break;
+    case "svuota":
+      apriSheet(`<h1>Svuotare le modifiche?</h1><p>${S.conf.esportato === S.mod.length ? "Hai già esportato queste modifiche." : "<b>Non hai esportato tutte le modifiche.</b> Esportale prima, altrimenti vanno perse."}</p>
+        <div class="actions"><button class="btn danger" data-act="si">Svuota</button><button class="btn" data-act="no">Annulla</button></div>`, async (a) => {
+          if (a === "si") { S.mod = []; await idb.set("mod", S.mod); ricostruisci(); aggiornaSync(); }
+          chiudiSheet(); render();
+        });
+      break;
+  }
+});
+document.addEventListener("input", (e) => {
+  if (e.target.id === "h-op") { S.conf.operatore = e.target.value.trim(); idb.set("conf", S.conf); }
+  if (e.target.id === "c-q") { S.cerca = e.target.value; risultatiCerca(); }
+});
+document.addEventListener("submit", (e) => {
+  if (e.target.id === "k-form") { e.preventDefault(); const v = $("#k-in").value; $("#k-in").value = ""; suCodice(v); }
+  if (e.target.id === "scan-form") { e.preventDefault(); const v = $("#scan-input").value; $("#scan-input").value = ""; SC.ultimo = ""; letto(v); }
+});
+$("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") { chiudiSheet(); riprendiScanner(); } });
+$("#scan-close").addEventListener("click", () => { const campo = SC.modo === "campo"; chiudiScanner(); if (campo) $("#modal").hidden = false; });
+$("#fab-scan").addEventListener("click", () => apriScanner(S.post ? "Codice postazione o asset" : "Codice postazione"));
+$("#btn-home").addEventListener("click", () => { S.view = "home"; render(); });
+$("#file-import").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importa(f); });
+
+/* ---------- avvio ---------- */
+(async function avvio() {
+  try {
+    await idb.open();
+    S.dati = (await idb.get("dati")) || null;
+    S.mod = (await idb.get("mod")) || [];
+    S.conf = (await idb.get("conf")) || {};
+  } catch (_) {
+    toast("Memoria del browser non disponibile: le modifiche non verranno salvate", true);
+  }
+  if (!S.conf.dispositivo) { S.conf.dispositivo = uid(); try { await idb.set("conf", S.conf); } catch (_) {} }
+  ricostruisci(); aggiornaSync(); render();
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+})();
