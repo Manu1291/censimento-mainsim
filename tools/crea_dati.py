@@ -1,8 +1,9 @@
 """Crea il file dati per l'app Censimento a partire da un export ASSET di MAINSIM.
 
 Uso:
-    python -X utf8 crea_dati.py "percorso\\export.xlsx" [cartella_output]
+    python -X utf8 crea_dati.py ["percorso\\export.xlsx"] [cartella_output]
 
+Senza percorso usa l'export più recente in MAINSIM\\File Data Manager\\EXPORT che contiene il foglio ASSET.
 Le colonne vengono trovate per intestazione (riga 1), mai per posizione.
 Il file prodotto contiene dati aziendali: si importa sul telefono e NON va pubblicato
 (la cartella dati/ è esclusa da git).
@@ -37,10 +38,27 @@ def testo(v):
     return str(v).strip()
 
 
+CARTELLA_EXPORT = os.path.join(os.path.dirname(__file__), "..", "..", "MAINSIM", "File Data Manager", "EXPORT")
+
+
+def export_piu_recente():
+    candidati = []
+    for nome in os.listdir(CARTELLA_EXPORT):
+        p = os.path.join(CARTELLA_EXPORT, nome)
+        if nome.lower().endswith(".xlsx") and not nome.startswith("~$"):
+            candidati.append((os.path.getmtime(p), p))
+    for _, p in sorted(candidati, reverse=True):
+        try:
+            if "ASSET" in openpyxl.load_workbook(p, read_only=True).sheetnames:
+                return p
+        except Exception:
+            continue
+    sys.exit(f"Nessun export con il foglio ASSET in {os.path.abspath(CARTELLA_EXPORT)}")
+
+
 def main():
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    src = sys.argv[1]
+    src = sys.argv[1] if len(sys.argv) > 1 else export_piu_recente()
+    print("Export usato:", os.path.abspath(src))
     out_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "..", "dati")
     ws = openpyxl.load_workbook(src, read_only=True, data_only=True)["ASSET"]
     righe = ws.iter_rows(values_only=True)
