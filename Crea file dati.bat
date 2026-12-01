@@ -1,6 +1,6 @@
 @echo off
 rem Crea il file dati per l'app Censimento.
-rem Doppio clic: usa l'export ASSET piu' recente in MAINSIM\File Data Manager\EXPORT.
+rem Doppio clic: si apre la finestra per scegliere l'export ASSET di MAINSIM (parte dalla cartella EXPORT).
 rem Oppure trascina un export .xlsx sopra questo file per usare quello.
 chcp 65001 >nul
 set "PY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
