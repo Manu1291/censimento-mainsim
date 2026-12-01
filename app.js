@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 22, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 23, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1100,9 +1100,11 @@ function renderMod(app) {
     <h1>Modifiche (${S.mod.length})</h1>
     <div class="row">
       <button class="btn primary grow" data-act="esporta">Esporta file</button>
+      <button class="btn grow" data-act="importa">Unisci da file</button>
       <button class="btn grow" data-act="home">Indietro</button>
     </div>
-    <p class="muted">Esporta il file e mettilo nella cartella del progetto: da lì si prepara l'import MAINSIM. Dopo l'export le modifiche restano sul telefono finché non le svuoti.</p>
+    <p class="muted">Esporta il file e mettilo nella cartella del progetto: da lì si prepara l'import MAINSIM. Dopo l'export le modifiche restano sul telefono finché non le svuoti.<br>
+    "Unisci da file" riapre un export (tuo o di un collega) e aggiunge le modifiche che qui mancano.</p>
     <div class="list">${L.map((m) => {
       const det = m.tipo === "sposta" ? `${etichetta(m.ms)} → ${etichetta(m.a)}`
         : m.tipo === "modifica" ? `${etichetta(m.ms)}: ${Object.entries(m.campi).map(([k, v]) => `${k} "${m.prima?.[k] || ""}" → "${v}"`).join(", ")}`
@@ -1113,7 +1115,7 @@ function renderMod(app) {
         : m.tipo === "verifica" || m.tipo === "mancante" ? `${etichetta(m.ms)} in ${etichetta(m.post)}`
         : etichetta(m.ms);
       return `<div class="item"><span class="t">${esc(m.daAssegnare ? "Messo da assegnare" : (NOMI_MOD[m.tipo] || m.tipo))}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
-        <span class="sub">${esc(det)} · ${esc(new Date(m.ts).toLocaleString("it-IT"))}</span></div>`;
+        <span class="sub">${esc(det)} · ${esc(new Date(m.ts).toLocaleString("it-IT"))}${m.op ? " · " + esc(m.op) : ""}</span></div>`;
     }).join("")}</div>
     ${S.mod.length ? `<button class="btn danger" data-act="svuota">Svuota modifiche (dopo l'export)</button>` : ""}`;
 }
@@ -1138,11 +1140,56 @@ async function esporta() {
 async function importa(file) {
   try {
     const d = JSON.parse(await file.text());
+    if (d && d.formato === "censimento-mainsim-modifiche/1" && Array.isArray(d.modifiche)) return proponiUnione(d, file.name);
     if (d.formato !== "censimento-mainsim/1" || !Array.isArray(d.nodi)) throw new Error("formato");
     if (S.mod.length && S.dati && d.fonte !== S.dati.fonte) toast("Attenzione: hai " + S.mod.length + " modifiche fatte su dati diversi. Esportale prima di continuare.", true);
     S.dati = d; S._anomBase = null; await idb.set("dati", d);
     ricostruisci(); S.view = "home"; render(); toast("Caricati " + d.nodi.length + " asset");
-  } catch (_) { toast("File non valido: serve il dati_censimento_*.json creato da crea_dati.py", true); }
+  } catch (_) { toast("File non valido: serve il dati_censimento_*.json creato da crea_dati.py o un file modifiche_censimento_*.json esportato dall'app", true); }
+}
+
+/* ---------- unione di un file modifiche esportato (proprio o di un collega) ----------
+   Le modifiche hanno un id univoco: si aggiungono solo quelle che mancano, poi si riordina tutto per orario.
+   Lo stato si ricostruisce rigiocando gli eventi: sullo stesso dato vale l'ultima modifica in ordine di tempo. */
+const TIPI_STATO = new Set(["sposta", "modifica", "dismissione", "mancante", "verifica"]);
+function analizzaUnione(d) {
+  const presenti = new Set(S.mod.map((m) => m.id));
+  const nuove = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts && !presenti.has(m.id))
+    .map((m) => ({ ...m, op: m.op || d.operatore || "" }));
+  // asset toccati sia da questo telefono sia dal file, da operatori diversi
+  const mie = new Map();
+  for (const m of S.mod) if (TIPI_STATO.has(m.tipo) && m.ms) mie.set(m.ms, m.op || S.conf.operatore || "");
+  const conflitti = [...new Set(nuove.filter((m) => TIPI_STATO.has(m.tipo) && m.tipo !== "verifica" && mie.has(m.ms) && mie.get(m.ms) !== m.op).map((m) => m.ms))];
+  return { nuove, gia: d.modifiche.length - nuove.length, conflitti };
+}
+function proponiUnione(d, nomeFile) {
+  if (!S.dati) return toast("Prima importa il file dati, poi unisci le modifiche", true);
+  const { nuove, gia, conflitti } = analizzaUnione(d);
+  const fonteDiversa = d.fonte && S.dati.fonte && d.fonte !== S.dati.fonte;
+  const ignoti = nuove.filter((m) => m.ms && !String(m.ms).startsWith("N-") && !S.nodi.has(m.ms)).length;
+  const quando = d.esportato ? new Date(d.esportato).toLocaleString("it-IT") : "—";
+  apriSheet(`
+    <h1>Unisci modifiche</h1>
+    <p class="muted">${esc(nomeFile || "")}<br>Operatore <b>${esc(d.operatore || "—")}</b> · esportato il ${esc(quando)}</p>
+    <div class="panel">
+      <p><b>${nuove.length}</b> modifiche nuove da aggiungere · ${gia} già presenti su questo telefono (ignorate)</p>
+      ${conflitti.length ? `<p class="pill move" style="white-space:normal">${conflitti.length} asset cambiati sia qui sia nel file: vale l'ultima modifica in ordine di tempo</p>
+        <p class="muted">${conflitti.slice(0, 6).map((ms) => esc(etichetta(ms))).join("<br>")}${conflitti.length > 6 ? "<br>…" : ""}</p>` : ""}
+      ${fonteDiversa ? `<p class="pill miss" style="white-space:normal">Il file è stato fatto su un altro export MAINSIM (${esc(d.fonte)}; qui: ${esc(S.dati.fonte)}). Alcuni codici potrebbero non corrispondere.</p>` : ""}
+      ${ignoti ? `<p class="pill miss" style="white-space:normal">${ignoti} modifiche riguardano asset che non sono nel file dati di questo telefono.</p>` : ""}
+    </div>
+    <div class="actions">
+      <button class="btn primary" data-act="unisci"${nuove.length ? "" : " disabled"}>Unisci ${nuove.length} modifiche</button>
+      <button class="btn" data-act="chiudi">Annulla</button>
+    </div>`, async (act) => {
+      if (act === "chiudi") return chiudiSheet();
+      if (act !== "unisci") return;
+      S.mod = S.mod.concat(nuove).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+      await idb.set("mod", S.mod);
+      ricostruisci(); aggiornaSync();
+      chiudiSheet(); render();
+      toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
+    });
 }
 
 /* ---------- scanner ---------- */
