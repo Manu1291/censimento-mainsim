@@ -194,3 +194,14 @@ input, select, textarea { max-width: 100%; min-width: 0; }
 .sheet h1, .sheet p, .sheet .muted { overflow-wrap: anywhere; }
 /* niente zoom accidentale con il doppio tocco sui pulsanti */
 html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+/* Anomalie MAINSIM: visibili nell'albero, nella postazione e nella scheda asset */
+.pill.anom { background: var(--bad-bg); color: var(--bad); }
+.nodo.n-anom { border-left-color: var(--bad); }
+.anom-box { background: var(--bad-bg); border: 1px solid var(--bad); border-radius: 8px; padding: 8px 12px; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.anom-box p { margin: 0; font-size: 14px; color: var(--fg); }
+.anom-box b { color: var(--bad); }
+/* albero: con più etichette la riga va a capo invece di allargare la pagina */
+.nodo { flex-wrap: wrap; }
+.nodo-t { flex: 1 1 150px; }
+.nodo .pill { max-width: 100%; white-space: normal; }

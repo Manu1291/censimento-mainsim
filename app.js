@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 29, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 30, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -222,9 +222,9 @@ const GRUPPI_ANOM = [
   ["post-formato", "Codice postazione non nel formato XX-000", "Correggi il codice dalla postazione."],
   ["mac-senza", "Macchina (MAC) senza postazione", "Vai nella postazione dove si trova e scansionala: l'app chiede di spostarla."],
   ["sede", "Asset appeso direttamente alla sede", "Scansionalo nella postazione dove si trova."],
-  ["art-doppio", "Stesso codice ART su più asset", "Verifica sull'oggetto quale dei due tiene il codice."],
+  ["art-doppio", "Stesso codice ART su più asset", "Verifica sull'oggetto quale dei due tiene il codice; scrivi nelle note l'etichetta vera dell'altro (il codice ART va corretto in MAINSIM)."],
   ["classe", "Codice MAC ma classe non Macchinario", "Da correggere in MAINSIM (classe Macchinario)."],
-  ["senza-art", "Asset senza codice ART sotto una postazione", "Etichettalo o correggi il codice dalla scheda asset."],
+  ["senza-art", "Asset senza codice ART sotto una postazione", "Etichettalo e scrivi il codice nelle note (il codice ART va inserito in MAINSIM)."],
   ["seriale", "Stesso seriale su asset diversi", "Leggi il seriale sugli oggetti e correggi quello sbagliato."],
 ];
 function calcolaAnomalie(nodi) {
@@ -270,6 +270,34 @@ function calcolaAnomalie(nodi) {
 function anomalie() {
   if (!S._anom) S._anom = calcolaAnomalie(S.nodi);
   return S._anom;
+}
+const ANOM_BREVE = { "post-doppio": "Codice postazione doppio", "post-senza": "Postazione senza codice", "post-formato": "Codice non XX-000", "mac-senza": "MAC senza postazione", sede: "Appeso alla sede", "art-doppio": "Codice ART doppio", classe: "Classe errata", "senza-art": "Senza codice ART", seriale: "Seriale doppio" };
+// ms -> anomalie aperte (non rinviate) di quel nodo; si ricalcola insieme alle anomalie
+function anomaliePerNodo() {
+  const A = anomalie();
+  if (S._anomNodiDi === A && S._anomNodiRinv === S.rinviate) return S._anomNodi;
+  const out = new Map();
+  for (const a of A) {
+    if (S.rinviate.has(a.k)) continue;
+    const g = GRUPPI_ANOM.find((x) => x[0] === a.g) || [a.g, a.g, ""];
+    for (const ms of a.ms) { if (!out.has(ms)) out.set(ms, []); out.get(ms).push({ ...a, titolo: g[1], aiuto: g[2], breve: ANOM_BREVE[a.g] || g[1] }); }
+  }
+  S._anomNodi = out; S._anomNodiDi = A; S._anomNodiRinv = S.rinviate;
+  return out;
+}
+function pillAnomalie(ms) {
+  const L = anomaliePerNodo().get(ms);
+  if (!L) return "";
+  return L.length === 1 ? `<span class="pill anom">⚠ ${esc(L[0].breve)}</span>` : `<span class="pill anom">⚠ ${L.length} anomalie</span>`;
+}
+// riquadro nella scheda: cosa non va e come si risolve
+function boxAnomalie(ms) {
+  const L = anomaliePerNodo().get(ms);
+  if (!L) return "";
+  return `<div class="anom-box">${L.map((a) => {
+    const altri = a.ms.filter((x) => x !== ms);
+    return `<p><b>⚠ ${esc(a.titolo)}</b><br>${esc(a.aiuto)}${altri.length ? `<br><span class="muted">Anche su: ${altri.map((x) => esc(etichetta(x)) + (percorso(x) ? " (" + esc(percorso(x)) + ")" : "")).join("; ")}</span>` : ""}</p>`;
+  }).join("")}</div>`;
 }
 
 /* ---------- interpretazione codici ---------- */
@@ -521,6 +549,7 @@ function schedaAsset(ms, avviso) {
     ${avviso ? `<p class="pill move">${esc(avviso)}</p>` : ""}
     <h1><span class="code">${esc(n.art || "senza codice")}</span></h1>
     <p class="muted">${esc(n.cls || "")}${n.nuovo ? " · nuovo" : ""} · ${dove ? "in " + esc(S.nodi.get(dove).art || S.nodi.get(dove).t) : "nessuna postazione"}<br>${esc(percorso(ms))}</p>
+    ${boxAnomalie(ms)}
     <label><span>Descrizione</span><input id="f-t" value="${esc(n.t)}" autocomplete="off"></label>
     <div class="sugg" id="f-t-sugg" hidden></div>
     <label><span>Produttore</span><input id="f-pr" value="${esc(n.pr)}" autocomplete="off"></label>
@@ -1087,6 +1116,7 @@ function renderPost(app) {
         ${p.nuovo ? `<span class="pill new">Nuova · da creare</span>` : ""}
         <span class="pill ok">${ok} approvati</span><span class="pill miss">${miss} mancanti</span><span class="pill">${daFare} da verificare</span>
       </p>
+      ${boxAnomalie(S.post)}
       ${S.note.get(S.post) ? `<p class="nota" style="margin-top:8px"><b>Nota postazione:</b> ${esc(S.note.get(S.post))}</p>` : ""}
     </div>
     <form class="row" id="k-form">
@@ -1135,6 +1165,7 @@ function rigaAsset(ms, liv, arrivato) {
     : `<button class="btn small ok" data-approva="${esc(ms)}">✓ Approva</button><button class="btn small danger" data-manca="${esc(ms)}">✗ Manca</button>${dismetti}<button class="btn small" data-asset="${esc(ms)}">Modifica</button>`;
   return `<div class="asset ${cls}" style="margin-left:${Math.min(liv, 3) * 12}px">
     <div class="asset-testa"><span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${pill}</div>
+    ${pillAnomalie(ms) ? `<p class="row">${pillAnomalie(ms)}</p>` : ""}
     ${padre ? `<p class="muted">dentro ${esc(padre.art || padre.t)}</p>` : ""}
     <dl class="dati">
       ${campo("Produttore", n.pr)}
@@ -1179,7 +1210,7 @@ function risultatiCerca() {
    Tutta la gerarchia MAINSIM, dalla sede all'ultimo PN, con lo stato attuale (dati + modifiche).
    I nodi creati con l'app (nuovo: true, non presenti nel file importato) sono marcati "Nuovo · da creare". */
 S.alberoAperti = null;   // Set dei ms aperti; null = solo le radici
-S.alberoSoloNuovi = false;
+S.alberoFiltro = "";   // "" | "nuovi" | "anom"
 function radiciAlbero() {
   return [...S.nodi.values()].filter((n) => !n.prt || !S.nodi.has(n.prt)).map((n) => n.ms);
 }
@@ -1190,35 +1221,42 @@ function figliOrdinati(ms) {
     .map((n) => n.ms);
 }
 function contiAlbero() {
-  // per ogni nodo: quanti discendenti e quanti nuovi nel ramo
-  const tot = new Map(), nuovi = new Map(), visti = new Set();
+  // per ogni nodo: quanti discendenti, quanti nuovi e quanti con anomalie nel ramo
+  const AN = anomaliePerNodo();
+  const tot = new Map(), nuovi = new Map(), anom = new Map(), visti = new Set();
   const visita = (ms) => {
     if (tot.has(ms)) return;
-    if (visti.has(ms)) { tot.set(ms, 0); nuovi.set(ms, 0); return; }   // protezione da cicli
+    if (visti.has(ms)) { tot.set(ms, 0); nuovi.set(ms, 0); anom.set(ms, 0); return; }   // protezione da cicli
     visti.add(ms);
-    let t = 0, nu = 0;
-    for (const c of S.figli.get(ms) || []) { visita(c); t += 1 + tot.get(c); nu += (S.nodi.get(c)?.nuovo ? 1 : 0) + nuovi.get(c); }
-    tot.set(ms, t); nuovi.set(ms, nu);
+    let t = 0, nu = 0, an = 0;
+    for (const c of S.figli.get(ms) || []) { visita(c); t += 1 + tot.get(c); nu += (S.nodi.get(c)?.nuovo ? 1 : 0) + nuovi.get(c); an += (AN.has(c) ? 1 : 0) + anom.get(c); }
+    tot.set(ms, t); nuovi.set(ms, nu); anom.set(ms, an);
   };
   for (const ms of S.nodi.keys()) visita(ms);
-  return { tot, nuovi };
+  return { tot, nuovi, anom };
 }
-function apriRamiNuovi() {
+function apriRamiNuovi() { apriRamiFiltro("nuovi"); }
+function apriRamiFiltro(f) {
+  const AN = anomaliePerNodo();
   S.alberoAperti = new Set();
-  for (const n of S.nodi.values()) if (n.nuovo) { let p = n.prt, g = 0; while (p && g++ < 40) { S.alberoAperti.add(p); p = S.nodi.get(p)?.prt; } }
+  for (const n of S.nodi.values()) if (f === "anom" ? AN.has(n.ms) : n.nuovo) { let p = n.prt, g = 0; while (p && g++ < 40) { S.alberoAperti.add(p); p = S.nodi.get(p)?.prt; } }
 }
 function renderAlbero(app) {
-  const { tot, nuovi } = contiAlbero();
+  const { tot, nuovi, anom } = contiAlbero();
+  const AN = anomaliePerNodo();
+  const totAnom = AN.size;
+  const F = S.alberoFiltro;
+  const segnato = (ms) => (F === "nuovi" ? S.nodi.get(ms).nuovo || nuovi.get(ms) : F === "anom" ? AN.has(ms) || anom.get(ms) : true);
   const spostati = new Set(S.mod.filter((m) => m.tipo === "sposta").map((m) => m.ms));
   const totNuovi = [...S.nodi.values()].filter((n) => n.nuovo).length;
   if (!S.alberoAperti) S.alberoAperti = new Set(radiciAlbero());
   const righe = [];
   const riga = (ms, liv) => {
     const n = S.nodi.get(ms);
-    if (S.alberoSoloNuovi && !n.nuovo && !nuovi.get(ms)) return;
+    if (!segnato(ms)) return;
     const haFigli = (S.figli.get(ms) || []).length > 0;
     const aperto = haFigli && S.alberoAperti.has(ms);
-    const cls = n.nuovo ? " n-new" : spostati.has(ms) ? " n-move" : "";
+    const cls = n.nuovo ? " n-new" : AN.has(ms) ? " n-anom" : spostati.has(ms) ? " n-move" : "";
     const off = n.st === "Dismesso" || n.st === "Cancellato" ? " n-off" : "";
     const apri = isPost(n) ? `data-post="${esc(ms)}"` : isStruttura(n) || (!n.art && haFigli) ? `data-albero="${esc(ms)}"` : `data-asset="${esc(ms)}"`;
     const sub = [n.cls, haFigli ? `${tot.get(ms)} sotto` : "", n.st && n.st !== "In servizio" ? n.st : ""].filter(Boolean).join(" · ");
@@ -1226,18 +1264,21 @@ function renderAlbero(app) {
       <button class="nodo-freccia${haFigli ? "" : " vuota"}" ${haFigli ? `data-albero="${esc(ms)}"` : "tabindex=-1"} aria-label="${aperto ? "Chiudi" : "Apri"}">${aperto ? "▾" : "▸"}</button>
       <button class="nodo-t" ${apri}><span class="t">${n.art ? `<span class="code">${esc(n.art)}</span> ` : ""}${esc(n.t || "(senza nome)")}</span><span class="sub">${esc(sub)}</span></button>
       ${n.nuovo ? `<span class="pill new">Nuovo · da creare</span>` : !aperto && nuovi.get(ms) ? `<span class="pill new">${nuovi.get(ms)} nuovi</span>` : ""}
+      ${pillAnomalie(ms) || (!aperto && anom.get(ms) ? `<span class="pill anom">⚠ ${anom.get(ms)}</span>` : "")}
       ${!n.nuovo && spostati.has(ms) ? `<span class="pill move">Spostato</span>` : ""}
       ${isPost(n) && S.postOk.has(ms) ? `<span class="pill ok">✓</span>` : ""}
     </div>`);
-    if (aperto || (S.alberoSoloNuovi && haFigli)) for (const c of figliOrdinati(ms)) riga(c, liv + 1);
+    if (aperto || (F && haFigli)) for (const c of figliOrdinati(ms)) riga(c, liv + 1);
   };
   for (const r of radiciAlbero().sort((a, b) => ((S.nodi.get(b).cls === "Sede") - (S.nodi.get(a).cls === "Sede")) || String(S.nodi.get(a).t).localeCompare(String(S.nodi.get(b).t), "it"))) riga(r, 0);
   app.innerHTML = `
     <div class="row"><h1 class="grow">Albero postazioni</h1><button class="btn" data-act="home">Indietro</button></div>
     <div class="legenda"><span class="pill new">Nuovo · da creare</span> creato con l'app, non era nel file importato (${totNuovi})
+      <span class="pill anom">⚠</span> anomalia MAINSIM (${totAnom})
       <span class="pill move">Spostato</span> <span class="pill ok">✓</span> postazione verificata</div>
     <div class="row">
-      <button class="btn grow${S.alberoSoloNuovi ? " primary" : ""}" data-act="albero-nuovi"${totNuovi ? "" : " disabled"}>${S.alberoSoloNuovi ? "Mostra tutto" : `Solo i nuovi (${totNuovi})`}</button>
+      <button class="btn grow${F === "nuovi" ? " primary" : ""}" data-act="albero-nuovi"${totNuovi ? "" : " disabled"}>${F === "nuovi" ? "Mostra tutto" : `Solo i nuovi (${totNuovi})`}</button>
+      <button class="btn grow${F === "anom" ? " primary" : ""}" data-act="albero-anom"${totAnom ? "" : " disabled"}>${F === "anom" ? "Mostra tutto" : `Solo anomalie (${totAnom})`}</button>
       ${S.alberoAperti.size ? `<button class="btn grow" data-act="albero-chiudi">Chiudi tutto</button>` : `<button class="btn grow" data-act="albero-apri">Apri tutto</button>`}
     </div>
     <div class="albero" id="albero">${righe.join("") || `<p class="muted">Nessun nodo.</p>`}</div>`;
@@ -1710,7 +1751,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.anomApri) return apriAnomalia(t.dataset.anomApri);
   if (t.dataset.albero) {
     const ms = t.dataset.albero, y = t.getBoundingClientRect().top;
-    if (S.alberoSoloNuovi) { S.alberoSoloNuovi = false; apriRamiNuovi(); }
+    if (S.alberoFiltro) { apriRamiFiltro(S.alberoFiltro); S.alberoFiltro = ""; }
     S.alberoAperti.has(ms) ? S.alberoAperti.delete(ms) : S.alberoAperti.add(ms);
     render();
     // tiene la riga toccata allo stesso punto dello schermo
@@ -1748,10 +1789,13 @@ document.addEventListener("click", async (e) => {
     case "cerca": S.view = "cerca"; render(); break;
     case "cerca-pulisci": S.cerca = ""; render(); break;
     case "albero": S.view = "albero"; S.post = null; render(); window.scrollTo(0, 0); break;
-    case "albero-nuovi": S.alberoSoloNuovi = !S.alberoSoloNuovi; if (S.alberoSoloNuovi) apriRamiNuovi(); render(); break;
+    case "albero-nuovi": case "albero-anom": {
+      const f = t.dataset.act === "albero-nuovi" ? "nuovi" : "anom";
+      S.alberoFiltro = S.alberoFiltro === f ? "" : f; if (S.alberoFiltro) apriRamiFiltro(f); render(); break;
+    }
     // un solo pulsante: "Chiudi tutto" lascia solo le sedi chiuse, "Apri tutto" apre ogni ramo fino all'ultimo PN
-    case "albero-chiudi": S.alberoSoloNuovi = false; S.alberoAperti = new Set(); render(); break;
-    case "albero-apri": S.alberoSoloNuovi = false; S.alberoAperti = new Set([...S.figli.keys()].filter((k) => S.nodi.has(k))); render(); break;
+    case "albero-chiudi": S.alberoFiltro = ""; S.alberoAperti = new Set(); render(); break;
+    case "albero-apri": S.alberoFiltro = ""; S.alberoAperti = new Set([...S.figli.keys()].filter((k) => S.nodi.has(k))); render(); break;
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
