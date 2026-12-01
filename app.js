@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 30, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 31, data: "02/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -922,7 +922,8 @@ function risultatiCopia() {
 
 /* ---------- viste ---------- */
 function apriPostazione(ms) {
-  S.post = ms; S.conf.ultima = ms; idb.set("conf", S.conf);
+  S.post = ms;
+  if (isPost(S.nodi.get(ms))) { S.conf.ultima = ms; idb.set("conf", S.conf); }
   S.view = "post"; render(); ultimoLetto("Postazione " + etichetta(ms));
   window.scrollTo(0, 0);
 }
@@ -1107,11 +1108,13 @@ function renderPost(app) {
   const ok = L.filter((x) => statoAsset(x.ms, S.post) === "ok").length;
   const miss = L.filter((x) => statoAsset(x.ms, S.post) === "miss").length;
   const daFare = L.length - ok - miss;
+  const strutt = isStruttura(p);   // sede, reparto, linea o categoria aperta dall'albero
   app.innerHTML = `
     <div>
       <p class="muted">${esc(percorso(S.post))}</p>
-      <h1><span class="code">${esc(p.art || "senza codice")}</span> ${esc(p.t)}</h1>
+      <h1>${strutt ? (p.art ? `<span class="code">${esc(p.art)}</span> ` : "") : `<span class="code">${esc(p.art || "senza codice")}</span> `}${esc(p.t)}</h1>
       <p class="row" style="margin-top:6px">
+        ${strutt ? `<span class="pill">${esc(p.cls)}</span>` : ""}
         ${S.postOk.has(S.post) ? `<span class="pill ok">Postazione verificata</span>` : ""}
         ${p.nuovo ? `<span class="pill new">Nuova · da creare</span>` : ""}
         <span class="pill ok">${ok} approvati</span><span class="pill miss">${miss} mancanti</span><span class="pill">${daFare} da verificare</span>
@@ -1124,7 +1127,7 @@ function renderPost(app) {
       <button class="btn" type="submit">OK</button>
     </form>
     <div class="list">
-      ${L.length ? L.map((x) => rigaAsset(x.ms, x.liv, arrivati.includes(x.ms))).join("") : `<p class="muted">Nessun asset registrato in MAINSIM sotto questa postazione.</p>`}
+      ${L.length ? L.map((x) => rigaAsset(x.ms, x.liv, arrivati.includes(x.ms))).join("") : `<p class="muted">Nessun asset registrato in MAINSIM ${strutt ? "direttamente in questa " + esc(String(p.cls).toLowerCase()) + " (quelli nelle postazioni si vedono aprendo la postazione)" : "sotto questa postazione"}.</p>`}
     </div>
     ${pannelloSospesi(S.post)}
     ${(() => {
@@ -1140,12 +1143,12 @@ function renderPost(app) {
          <span class="sub">Spostato in ${esc(m.a ? etichetta(m.a) : "—")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div></details>` : "";
     })()}
     <div class="actions" style="display:grid;gap:8px">
-      <button class="btn" data-act="mod-post">Modifica codice / nome / note postazione</button>
+      ${strutt ? "" : `<button class="btn" data-act="mod-post">Modifica codice / nome / note postazione</button>`}
       <button class="btn" data-act="aggiungi-esistente">Aggiungi asset già in MAINSIM</button>
       <button class="btn" data-act="nuovo-asset">Aggiungi asset non in MAINSIM</button>
-      ${daFare ? `<button class="btn danger" data-act="tutti-mancanti">Segna i ${daFare} non verificati come mancanti</button>` : ""}
-      <button class="btn primary" data-act="post-ok"${S.postOk.has(S.post) ? " disabled" : ""}>Postazione verificata</button>
-      <button class="btn" data-act="home">Chiudi postazione</button>
+      ${daFare && !strutt ? `<button class="btn danger" data-act="tutti-mancanti">Segna i ${daFare} non verificati come mancanti</button>` : ""}
+      ${strutt ? "" : `<button class="btn primary" data-act="post-ok"${S.postOk.has(S.post) ? " disabled" : ""}>Postazione verificata</button>`}
+      ${S.daAlbero ? `<button class="btn" data-act="torna-albero">Torna all'albero</button>` : `<button class="btn" data-act="home">Chiudi ${strutt ? "" : "postazione"}</button>`}
     </div>`;
 }
 function rigaAsset(ms, liv, arrivato) {
@@ -1258,7 +1261,7 @@ function renderAlbero(app) {
     const aperto = haFigli && S.alberoAperti.has(ms);
     const cls = n.nuovo ? " n-new" : AN.has(ms) ? " n-anom" : spostati.has(ms) ? " n-move" : "";
     const off = n.st === "Dismesso" || n.st === "Cancellato" ? " n-off" : "";
-    const apri = isPost(n) ? `data-post="${esc(ms)}"` : isStruttura(n) || (!n.art && haFigli) ? `data-albero="${esc(ms)}"` : `data-asset="${esc(ms)}"`;
+    const apri = isPost(n) || isStruttura(n) ? `data-post="${esc(ms)}"` : !n.art && haFigli ? `data-albero="${esc(ms)}"` : `data-asset="${esc(ms)}"`;
     const sub = [n.cls, haFigli ? `${tot.get(ms)} sotto` : "", n.st && n.st !== "In servizio" ? n.st : ""].filter(Boolean).join(" · ");
     righe.push(`<div class="nodo${cls}${off}" style="margin-left:${Math.min(liv, 8) * 12}px">
       <button class="nodo-freccia${haFigli ? "" : " vuota"}" ${haFigli ? `data-albero="${esc(ms)}"` : "tabindex=-1"} aria-label="${aperto ? "Chiudi" : "Apri"}">${aperto ? "▾" : "▸"}</button>
@@ -1275,7 +1278,8 @@ function renderAlbero(app) {
     <div class="row"><h1 class="grow">Albero postazioni</h1><button class="btn" data-act="home">Indietro</button></div>
     <div class="legenda"><span class="pill new">Nuovo · da creare</span> creato con l'app, non era nel file importato (${totNuovi})
       <span class="pill anom">⚠</span> anomalia MAINSIM (${totAnom})
-      <span class="pill move">Spostato</span> <span class="pill ok">✓</span> postazione verificata</div>
+      <span class="pill move">Spostato</span> <span class="pill ok">✓</span> postazione verificata<br>
+      Tocca ▸ per aprire il ramo; tocca il nome di una postazione, reparto o categoria per entrarci e aggiungere asset.</div>
     <div class="row">
       <button class="btn grow${F === "nuovi" ? " primary" : ""}" data-act="albero-nuovi"${totNuovi ? "" : " disabled"}>${F === "nuovi" ? "Mostra tutto" : `Solo i nuovi (${totNuovi})`}</button>
       <button class="btn grow${F === "anom" ? " primary" : ""}" data-act="albero-anom"${totAnom ? "" : " disabled"}>${F === "anom" ? "Mostra tutto" : `Solo anomalie (${totAnom})`}</button>
@@ -1776,7 +1780,10 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (t.dataset.asset) return schedaAsset(t.dataset.asset);
-  if (t.dataset.post) return apriPostazione(t.dataset.post);
+  if (t.dataset.post) {
+    S.daAlbero = S.view === "albero"; if (S.daAlbero) S.alberoY = window.scrollY;
+    return apriPostazione(t.dataset.post);
+  }
   if (t.dataset.undo) return annulla(t.dataset.undo);
   switch (t.dataset.act) {
     case "importa": $("#file-import").click(); break;
@@ -1803,7 +1810,8 @@ document.addEventListener("click", async (e) => {
     case "mod-post": schedaPostazione(""); break;
     case "mod": S.view = "mod"; render(); break;
     case "esporta": esporta(); break;
-    case "home": S.view = "home"; S.post = null; render(); break;
+    case "home": S.view = "home"; S.post = null; S.daAlbero = false; render(); break;
+    case "torna-albero": S.view = "albero"; S.post = null; S.daAlbero = false; render(); window.scrollTo(0, S.alberoY || 0); break;
     case "post-ok": await registra({ tipo: "postazione_verificata", post: S.post }); toast("Postazione verificata"); render(); break;
     case "tutti-mancanti":
       apriSheet(`<h1>Segnare come mancanti?</h1><p>Tutti gli asset di questa postazione non ancora verificati verranno segnati come mancanti.</p>
