@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 14, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 15, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -371,6 +371,7 @@ function schedaAsset(ms, avviso) {
         <button class="btn grow" data-act="ok"${st === "ok" ? " disabled" : ""}>✓ Presente</button>
         <button class="btn danger grow" data-act="manca"${st === "miss" ? " disabled" : ""}>✗ Manca</button></div>` : ""}
       ${S.post && dove !== S.post ? `<button class="btn" data-act="sposta">Sposta in ${esc(S.nodi.get(S.post).art || "postazione aperta")}</button>` : ""}
+      ${S.post ? `<button class="btn" data-act="duplica">Nuovo asset con questi dati</button>` : ""}
       <button class="btn" data-act="chiudi">Chiudi</button>
     </div>
     <div class="panel conferma" id="f-conferma" hidden></div>`, async (act) => {
@@ -397,13 +398,16 @@ function schedaAsset(ms, avviso) {
         if (a === "sposta") { await registra({ tipo: "sposta", ms, da: n.prt || "", a: S.post }); await registra({ tipo: "verifica", ms, post: S.post }); }
       };
       const fine = (msg) => { if (msg) toast(msg); chiudiSheet(); render(); riprendiScanner(); };
-      const ETICHETTE = { ok: "segna Presente", manca: "segna Manca", sposta: "sposta qui", chiudi: "chiudi" };
+      const ETICHETTE = { ok: "segna Presente", manca: "segna Manca", sposta: "sposta qui", chiudi: "chiudi", duplica: "crea il nuovo asset" };
+      const duplica = () => { chiudiSheet(); formNuovoAsset("", ms); };
 
       if (act === "conf-no") { $("#f-conferma").hidden = true; return; }
       if (act === "esci") return fine();
+      if (act === "duplica-senza") return duplica();
       if (act.startsWith("conf-si:")) {
         const a = act.slice(8), d = leggi();
         await salvaDati(d);
+        if (a === "duplica") { toast("Modifiche salvate"); return duplica(); }
         if (a !== "chiudi") await azioneStato(a);
         return fine("Modifiche salvate" + (a !== "chiudi" ? " e asset aggiornato" : ""));
       }
@@ -411,7 +415,7 @@ function schedaAsset(ms, avviso) {
       const d = leggi();
       const cambiato = Object.keys(d.campi).length > 0 || d.notaCambia;
       if (act === "salva") { await salvaDati(d); return fine(cambiato ? "Modifiche salvate" : ""); }
-      if ((act === "ok" || act === "manca" || act === "sposta" || act === "chiudi") && cambiato) {
+      if ((act === "ok" || act === "manca" || act === "sposta" || act === "chiudi" || act === "duplica") && cambiato) {
         // dati modificati ma non salvati: chiedo conferma prima di procedere
         const righe = Object.entries(d.campi).map(([k, v]) => `<li><b>${NOMI[k]}:</b> "${esc(n[k] || "")}" → "${esc(v)}"</li>`);
         if (d.notaCambia) righe.push(`<li><b>Nota:</b> ${d.nota ? '"' + esc(d.nota) + '"' : "cancellata"}</li>`);
@@ -419,12 +423,14 @@ function schedaAsset(ms, avviso) {
         box.innerHTML = `<p><b>Hai modificato i dati di questo asset:</b></p><ul class="lista-mod">${righe.join("")}</ul>
           <button class="btn primary" data-act="conf-si:${act}">Salva modifiche e ${ETICHETTE[act]}</button>
           ${act === "chiudi" ? `<button class="btn danger" data-act="esci">Esci senza salvare</button>` : ""}
+          ${act === "duplica" ? `<button class="btn" data-act="duplica-senza">Crea il nuovo asset senza salvare</button>` : ""}
           <button class="btn" data-act="conf-no">Torna alla scheda</button>`;
         box.hidden = false;
         box.scrollIntoView({ block: "nearest", behavior: "smooth" });
         return;
       }
       if (act === "chiudi") return fine();
+      if (act === "duplica") return duplica();
       await azioneStato(act);
       fine();
     });
@@ -607,13 +613,18 @@ function risultatiEsistente() {
   }).join("") || `<p class="muted">Nessun asset trovato.</p>`;
 }
 
-function formNuovoAsset(codice) {
+function formNuovoAsset(codice, copiaDa) {
   pausaScanner();
   const qui = S.nodi.get(S.post);
   const pn = String(codice || "").toUpperCase().match(RE_ART)?.[0] || "";
   apriSheet(`
     <h1>Nuovo asset</h1>
     <p class="muted">In <b class="code">${esc(qui.art || "")}</b> ${esc(qui.t)}</p>
+    <div class="panel">
+      <label><span>Copia i dati da un asset del catalogo</span><input id="a-copia-q" autocomplete="off" placeholder="cerca per codice, descrizione, modello…"></label>
+      <div class="list" id="a-copia-res"></div>
+      <p class="muted" id="a-copia-info">Copia descrizione, classe, modello e produttore. Codice ART e seriale restano da inserire.</p>
+    </div>
     <label><span>Codice ART (MAC / ATT / STR)</span><div class="field-scan"><input id="a-art" value="${esc(pn)}" autocapitalize="characters" placeholder="lascia vuoto se non etichettato"><button class="btn small" type="button" data-act="scan-art">Scansiona</button></div></label>
     <label><span>Descrizione</span><input id="a-t"></label>
     <label><span>Classe</span><select id="a-cls">${CLASSI_ASSET.map((c) => `<option>${esc(c)}</option>`).join("")}</select></label>
@@ -628,6 +639,7 @@ function formNuovoAsset(codice) {
       if (act === "scan-art") return scanCampo("#a-art", "Leggi il codice ART");
       if (act === "scan-s") return scanCampo("#a-s", "Leggi il seriale");
       if (act === "scan-m") return scanCampo("#a-m", "Leggi il modello");
+      if (act.startsWith("copia:")) return copiaDatiAsset(act.slice(6));
       if (act !== "crea") { chiudiSheet(); riprendiScanner(); return; }
       const art = $("#a-art").value.trim().toUpperCase(), t = $("#a-t").value.trim();
       if (!t) return toast("Scrivi almeno la descrizione", true);
@@ -639,6 +651,37 @@ function formNuovoAsset(codice) {
       await salvaNota(ms, $("#a-nota").value);
       chiudiSheet(); render(); toast("Asset aggiunto"); riprendiScanner();
     });
+  if (copiaDa) copiaDatiAsset(copiaDa);
+}
+// riempie il modulo Nuovo asset con i dati di un asset esistente (mai codice ART e seriale, che sono unici)
+function copiaDatiAsset(ms) {
+  const n = S.nodi.get(ms);
+  if (!n) return;
+  $("#a-t").value = n.t || "";
+  $("#a-m").value = n.m || "";
+  $("#a-pr").value = n.pr || "";
+  const sel = $("#a-cls");
+  if (n.cls && ![...sel.options].some((o) => o.value === n.cls)) sel.insertAdjacentHTML("beforeend", `<option>${esc(n.cls)}</option>`);
+  if (n.cls) sel.value = n.cls;
+  $("#a-copia-res").innerHTML = "";
+  $("#a-copia-q").value = "";
+  $("#a-copia-info").innerHTML = `Dati copiati da <b class="code">${esc(n.art || "—")}</b> ${esc(n.t)}. Inserisci codice ART e seriale del nuovo oggetto.`;
+  setTimeout(() => $("#a-art")?.focus(), 80);
+}
+function risultatiCopia() {
+  const k = $("#a-copia-q").value.trim().toLowerCase();
+  const box = $("#a-copia-res");
+  if (k.length < 2) { box.innerHTML = ""; return; }
+  const out = [];
+  for (const n of S.nodi.values()) {
+    if (isPost(n) || isStruttura(n) || n.st === "Cancellato") continue;
+    if (![n.art, n.t, n.m, n.pr].filter(Boolean).join(" ").toLowerCase().includes(k)) continue;
+    out.push(n);
+    if (out.length >= 15) break;
+  }
+  box.innerHTML = out.map((n) => `<button class="item" data-act="copia:${esc(n.ms)}">
+      <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>
+      <span class="sub">${esc([n.cls, n.pr, n.m].filter(Boolean).join(" · "))}</span></button>`).join("") || `<p class="muted">Nessun asset trovato.</p>`;
 }
 
 /* ---------- viste ---------- */
@@ -1239,6 +1282,7 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "h-op") { S.conf.operatore = e.target.value.trim(); idb.set("conf", S.conf); }
   if (e.target.id === "c-q") { S.cerca = e.target.value; risultatiCerca(); }
   if (e.target.id === "e-q") risultatiEsistente();
+  if (e.target.id === "a-copia-q") risultatiCopia();
 });
 document.addEventListener("submit", (e) => {
   if (e.target.id === "k-form") { e.preventDefault(); const v = $("#k-in").value; $("#k-in").value = ""; suCodice(v); }
