@@ -3,6 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
+const APP_VERSIONE = { numero: 5, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -508,6 +509,37 @@ function render() {
   return renderHome(app);
 }
 
+/* ---------- aggiornamenti ---------- */
+async function cercaAggiornamenti(manuale) {
+  try {
+    const r = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+    const v = await r.json();
+    if (Number(v.versione) > APP_VERSIONE.numero) {
+      S.nuovaVersione = v;
+      if (manuale) toast("Disponibile la versione " + v.versione);
+    } else {
+      S.nuovaVersione = null;
+      if (manuale) toast("Hai già l'ultima versione (v" + APP_VERSIONE.numero + ")");
+    }
+    render();
+  } catch (_) {
+    if (manuale) toast("Nessuna connessione: non riesco a controllare gli aggiornamenti", true);
+  }
+}
+async function aggiornaOra() {
+  toast("Aggiornamento in corso…");
+  // si butta solo la copia del programma: dati importati e modifiche (IndexedDB) restano
+  try { const regs = (await navigator.serviceWorker?.getRegistrations?.()) || []; await Promise.all(regs.map((r) => r.unregister())); } catch (_) {}
+  try { const k = await caches.keys(); await Promise.all(k.map((x) => caches.delete(x))); } catch (_) {}
+  location.replace(location.pathname + "?aggiorna=" + Date.now());
+}
+function bloccoVersione() {
+  const nuova = S.nuovaVersione
+    ? `<div class="panel" style="border-color:var(--accent)"><p><b>È disponibile la versione ${esc(S.nuovaVersione.versione)}</b> (${esc(S.nuovaVersione.data || "")}). Dati e modifiche restano sul telefono.</p>
+       <button class="btn primary block" data-act="aggiorna-ora">Aggiorna ora</button></div>` : "";
+  return nuova;
+}
+
 /* ---------- installazione ---------- */
 let promptInstall = null;
 const installata = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -523,13 +555,19 @@ function bloccoInstalla() {
 
 function renderVuoto(app) {
   app.innerHTML = `
+    ${bloccoVersione()}
     ${bloccoInstalla() ? `<div class="panel">${bloccoInstalla()}</div>` : ""}
     <h1>Carica i dati MAINSIM</h1>
     <div class="panel">
       <p>Importa il file <span class="code">dati_censimento_AAAAMMGG.json</span> preparato dall'export ASSET di MAINSIM. I dati restano solo su questo telefono.</p>
       <label><span>Il tuo nome (compare nelle modifiche esportate)</span><input id="h-op" value="${esc(S.conf.operatore || "")}" placeholder="es. M. Di Mario"></label>
       <button class="btn primary block" data-act="importa">Importa file dati</button>
-    </div>`;
+    </div>
+    ${pieVersione()}`;
+}
+function pieVersione() {
+  return `<div class="row"><span class="muted grow">Versione ${APP_VERSIONE.numero} – ${esc(APP_VERSIONE.data)}</span>
+    <button class="btn small" data-act="aggiornamenti">Cerca aggiornamenti</button></div>`;
 }
 
 function renderHome(app) {
@@ -537,6 +575,7 @@ function renderHome(app) {
   const sp = S.mod.filter((m) => m.tipo === "sposta").length;
   const nuovi = S.mod.filter((m) => m.tipo === "nuovo_asset" || m.tipo === "nuova_postazione").length;
   app.innerHTML = `
+    ${bloccoVersione()}
     <div class="stats">
       <div class="stat"><b>${p.ok}/${p.tot}</b><span>postazioni verificate</span></div>
       <div class="stat"><b>${S.verificati.size}</b><span>asset verificati</span></div>
@@ -562,7 +601,8 @@ function renderHome(app) {
       </div>
       <button class="btn small" data-act="importa">Importa un nuovo file dati</button>
       ${bloccoInstalla()}
-    </div>`;
+    </div>
+    ${pieVersione()}`;
 }
 
 S.aperti = new Set();
@@ -857,6 +897,8 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.undo) return annulla(t.dataset.undo);
   switch (t.dataset.act) {
     case "importa": $("#file-import").click(); break;
+    case "aggiornamenti": cercaAggiornamenti(true); break;
+    case "aggiorna-ora": aggiornaOra(); break;
     case "installa":
       if (promptInstall) { promptInstall.prompt(); try { await promptInstall.userChoice; } catch (_) {} promptInstall = null; render(); }
       break;
@@ -914,4 +956,7 @@ $("#file-import").addEventListener("change", (e) => { const f = e.target.files[0
   ricostruisci(); aggiornaSync(); render();
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  if (location.search.includes("aggiorna=")) { history.replaceState(null, "", location.pathname); toast("App aggiornata alla versione " + APP_VERSIONE.numero); }
+  if (navigator.onLine !== false) cercaAggiornamenti(false);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && navigator.onLine !== false) cercaAggiornamenti(false); });
 })();
