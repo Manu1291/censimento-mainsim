@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 23, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 24, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -78,9 +78,35 @@ function feedback(ok = true) {
 }
 
 /* ---------- modello ---------- */
+/* Spostamenti in "da assegnare" da verificare.
+   Se un operatore toglie un asset e lo mette "da assegnare" DOPO che un altro operatore lo aveva messo in una postazione,
+   lo spostamento non si applica da solo: l'asset resta nella postazione finché qualcuno approva o scarta
+   (eventi conferma_spostamento / scarta_spostamento, che passano tra i telefoni come le altre modifiche).
+   Il caso opposto (prima "da assegnare", poi in una postazione) si applica subito: vale l'ultima modifica. */
+function calcolaSospesi(mod) {
+  const base = new Map((S.dati?.nodi || []).map((n) => [n.ms, n]));
+  for (const m of mod) if (m.tipo === "nuova_postazione" || m.tipo === "nuovo_asset") base.set(m.ms, { ms: m.ms, ...m.dati });
+  const confermati = new Set(), scartati = new Set();
+  for (const m of mod) { if (m.tipo === "conferma_spostamento") confermati.add(m.rif); if (m.tipo === "scarta_spostamento") scartati.add(m.rif); }
+  const daAssegnare = (m) => !!m.daAssegnare || /da assegnare/i.test(base.get(m.a)?.t || "");
+  const sospesi = new Map(), ultimo = new Map();   // ms -> ultimo spostamento valido
+  for (const m of mod) {
+    if (m.tipo !== "sposta" || scartati.has(m.id)) continue;
+    const prima = ultimo.get(m.ms);
+    if (!confermati.has(m.id) && daAssegnare(m) && prima && (prima.op || "") !== (m.op || "") && isPost(base.get(prima.a))) {
+      sospesi.set(m.id, { e: m, prima });
+      continue;   // non applicato: per il confronto successivo resta valido lo spostamento nella postazione
+    }
+    ultimo.set(m.ms, m);
+  }
+  return { sospesi, scartati };
+}
+
 function ricostruisci() {
   S.nodi = new Map();
   for (const n of S.dati?.nodi || []) S.nodi.set(n.ms, { ...n });
+  const { sospesi, scartati } = calcolaSospesi(S.mod);
+  S.sospesi = [...sospesi.values()];
   S.verificati = new Map(); S.mancanti = new Map(); S.postOk = new Set(); S.rinviate = new Set(); S.note = new Map();
   S._anom = null;
   if (S.dati && !S._anomBase) S._anomBase = new Set(calcolaAnomalie(new Map(S.dati.nodi.map((n) => [n.ms, n]))).map((a) => a.k));
@@ -92,7 +118,7 @@ function ricostruisci() {
         S.nodi.set(m.ms, { ms: m.ms, nuovo: true, st: "In servizio", ...m.dati });
         break;
       case "sposta":
-        if (n) n.prt = m.a;
+        if (n && !sospesi.has(m.id) && !scartati.has(m.id)) n.prt = m.a;
         break;
       case "modifica":
         if (n) Object.assign(n, m.campi);
@@ -934,6 +960,7 @@ function renderHome(app) {
       ${S.conf.ultima && S.nodi.get(S.conf.ultima) ? `<button class="btn" data-act="ultima">Riapri ${esc(etichetta(S.conf.ultima))}</button>` : ""}
       <button class="btn" data-act="nuova-post">Nuova postazione</button>
     </div>
+    ${pannelloSospesi()}
     ${pannelloAnomalie()}
     <div class="panel">
       <h2>Dati e modifiche</h2>
@@ -950,6 +977,21 @@ function renderHome(app) {
 }
 
 S.aperti = new Set();
+// Elenco degli spostamenti in "da assegnare" in attesa di approvazione (vedi calcolaSospesi)
+function pannelloSospesi(soloPost) {
+  const L = (S.sospesi || []).filter((x) => !soloPost || x.prima.a === soloPost);
+  if (!L.length) return "";
+  const ora_ = (ts) => new Date(ts).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return `<div class="panel" id="sospesi">
+    <h2>Spostamenti da verificare (${L.length})</h2>
+    <p class="muted">Tolti e messi "da assegnare" dopo che un collega li aveva messi in una postazione. Finché non approvi restano nella postazione.</p>
+    <div class="list">${L.map(({ e, prima }) => `<div class="item s-move">
+      <span class="t">${esc(etichetta(e.ms))}</span>
+      <span class="sub">${esc(prima.op || "?")} ${esc(ora_(prima.ts))} → ${esc(etichetta(prima.a))}<br>${esc(e.op || "?")} ${esc(ora_(e.ts))} → ${esc(S.nodi.get(e.a)?.t || "da assegnare")}${e.nota ? " · " + esc(e.nota) : ""}</span>
+      <span class="row"><button class="btn small" data-sosp-ok="${esc(e.id)}">Approva: da assegnare</button><button class="btn small" data-sosp-no="${esc(e.id)}">Scarta: resta in ${esc(S.nodi.get(prima.a)?.art || "postazione")}</button></span>
+    </div>`).join("")}</div>
+  </div>`;
+}
 function pannelloAnomalie() {
   const A = anomalie();
   const chiavi = new Set(A.map((a) => a.k));
@@ -1015,6 +1057,7 @@ function renderPost(app) {
     <div class="list">
       ${L.length ? L.map((x) => rigaAsset(x.ms, x.liv, arrivati.includes(x.ms))).join("") : `<p class="muted">Nessun asset registrato in MAINSIM sotto questa postazione.</p>`}
     </div>
+    ${pannelloSospesi(S.post)}
     ${(() => {
       const tolti = S.mod.filter((m) => m.tipo === "sposta" && m.daAssegnare && m.post === S.post);
       return tolti.length ? `<details class="sez" data-sez="tolti"${sezChiusa("tolti") ? "" : " open"}><summary><h2>Tolti e messi da assegnare (${tolti.length})</h2></summary><div class="list">${tolti.map((m) =>
@@ -1093,7 +1136,7 @@ function risultatiCerca() {
       <div class="row"><button class="btn grow" data-act="cerca-pulisci">Cancella ricerca</button><button class="btn grow" data-act="home">Indietro</button></div>`;
 }
 
-const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso", nota: "Nota" };
+const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso", nota: "Nota", conferma_spostamento: "Spostamento approvato", scarta_spostamento: "Spostamento scartato" };
 function renderMod(app) {
   const L = [...S.mod].reverse();
   app.innerHTML = `
@@ -1168,6 +1211,10 @@ function proponiUnione(d, nomeFile) {
   const fonteDiversa = d.fonte && S.dati.fonte && d.fonte !== S.dati.fonte;
   const ignoti = nuove.filter((m) => m.ms && !String(m.ms).startsWith("N-") && !S.nodi.has(m.ms)).length;
   const quando = d.esportato ? new Date(d.esportato).toLocaleString("it-IT") : "—";
+  // per "Sostituisci": modifiche di questo telefono che nel file non ci sono (andrebbero perse)
+  const nelFile = new Set(d.modifiche.map((m) => m && m.id));
+  const soloQui = S.mod.filter((m) => !nelFile.has(m.id));
+  const dopo = d.esportato ? soloQui.filter((m) => m.ts > d.esportato).length : 0;
   apriSheet(`
     <h1>Unisci modifiche</h1>
     <p class="muted">${esc(nomeFile || "")}<br>Operatore <b>${esc(d.operatore || "—")}</b> · esportato il ${esc(quando)}</p>
@@ -1181,8 +1228,24 @@ function proponiUnione(d, nomeFile) {
     <div class="actions">
       <button class="btn primary" data-act="unisci"${nuove.length ? "" : " disabled"}>Unisci ${nuove.length} modifiche</button>
       <button class="btn" data-act="chiudi">Annulla</button>
+    </div>
+    <div class="panel">
+      <h2>Oppure: sostituisci</h2>
+      <p class="muted">Usa questo file come elenco pulito, già unito e controllato da un collega: le modifiche di questo telefono diventano esattamente quelle del file (${d.modifiche.length}).</p>
+      ${soloQui.length ? `<p class="pill miss" style="white-space:normal">${soloQui.length} modifiche di questo telefono non sono nel file e verranno perse${dopo ? ` (${dopo} fatte dopo l'export del file: esportale prima e falle unire)` : ""}.</p>` : `<p class="pill ok">Tutte le modifiche di questo telefono sono già nel file.</p>`}
+      <button class="btn${soloQui.length ? " danger" : ""}" data-act="sostituisci">Sostituisci con il file</button>
+      <div id="sost-conf" hidden></div>
     </div>`, async (act) => {
       if (act === "chiudi") return chiudiSheet();
+      if (act === "sostituisci") {
+        if (!soloQui.length) return sostituisci();
+        const box = $("#sost-conf");
+        box.innerHTML = `<p><b>Confermi?</b> Perdi ${soloQui.length} modifiche fatte qui.</p><div class="row"><button class="btn danger grow" data-act="sost-si">Sì, sostituisci</button><button class="btn grow" data-act="sost-no">No</button></div>`;
+        box.hidden = false; box.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      if (act === "sost-no") { $("#sost-conf").hidden = true; return; }
+      if (act === "sost-si") return sostituisci();
       if (act !== "unisci") return;
       S.mod = S.mod.concat(nuove).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
       await idb.set("mod", S.mod);
@@ -1190,6 +1253,15 @@ function proponiUnione(d, nomeFile) {
       chiudiSheet(); render();
       toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
     });
+  async function sostituisci() {
+    S.mod = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts).map((m) => ({ ...m, op: m.op || d.operatore || "" }))
+      .sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    await idb.set("mod", S.mod);
+    S.conf.esportato = S.mod.length; idb.set("conf", S.conf);
+    ricostruisci(); aggiornaSync();
+    chiudiSheet(); S.view = "home"; S.post = null; render();
+    toast("Modifiche sostituite con il file di " + (d.operatore || "collega") + " (" + S.mod.length + ")");
+  }
 }
 
 /* ---------- scanner ---------- */
@@ -1459,7 +1531,7 @@ function scanCampo(sel, titolo) {
 
 /* ---------- eventi ---------- */
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato],[data-dismetti],[data-da-assegnare]");
+  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato],[data-dismetti],[data-da-assegnare],[data-sosp-ok],[data-sosp-no]");
   if (!t) return;
   if (t.closest("#sheet")) { if (t.dataset.act && sheetHandler) { e.preventDefault(); sheetHandler(t.dataset.act); } return; }
   if (t.dataset.dismetti) return dismetti(t.dataset.dismetti);
@@ -1474,6 +1546,12 @@ document.addEventListener("click", async (e) => {
   }
   if (t.dataset.gruppo) { const g = t.dataset.gruppo; S.aperti.has(g) ? S.aperti.delete(g) : S.aperti.add(g); return render(); }
   if (t.dataset.anomApri) return apriAnomalia(t.dataset.anomApri);
+  if (t.dataset.sospOk || t.dataset.sospNo) {
+    const rif = t.dataset.sospOk || t.dataset.sospNo;
+    const x = (S.sospesi || []).find((y) => y.e.id === rif);
+    await registra({ tipo: t.dataset.sospOk ? "conferma_spostamento" : "scarta_spostamento", rif, ms: x ? x.e.ms : "" });
+    toast(t.dataset.sospOk ? "Approvato: messo da assegnare" : "Scartato: resta nella postazione"); return render();
+  }
   if (t.dataset.anomRinvia) {
     const a = anomalie().find((x) => x.k === t.dataset.anomRinvia);
     await registra({ tipo: "anomalia_rinviata", chiave: t.dataset.anomRinvia, testo: a ? a.t : "" });
