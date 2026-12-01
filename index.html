@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14424a">
 <title>Censimento MAINSIM</title>
-<link rel="manifest" href="manifest.webmanifest?v=8">
+<link rel="manifest" href="manifest.webmanifest?v=9">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=8">
+<link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
 <header class="top">
@@ -31,10 +31,15 @@
   <div class="scan-view">
     <video id="scan-video" playsinline muted></video>
     <div class="scan-frame" aria-hidden="true"></div>
+    <p class="scan-hint" id="scan-hint">Se il codice è sfocato allontana il telefono (20-25 cm) e usa lo zoom</p>
     <p class="scan-last" id="scan-last"></p>
   </div>
-  <div class="scan-foot">
+  <div class="scan-tools">
+    <div class="scan-zoom" id="scan-zoom" hidden></div>
+    <button type="button" class="ghost" id="scan-cam" hidden>Cambia fotocamera</button>
     <button type="button" class="ghost" id="scan-torch" hidden>Torcia</button>
+  </div>
+  <div class="scan-foot">
     <form id="scan-form" class="scan-manual">
       <input id="scan-input" autocomplete="off" autocapitalize="characters" placeholder="Oppure scrivi il codice">
       <button type="submit">OK</button>
@@ -49,7 +54,7 @@
 <div class="toast" id="toast" role="status" hidden></div>
 <input type="file" id="file-import" accept=".json,application/json" hidden>
 
-<script src="lib/zxing.min.js?v=8" defer></script>
-<script src="app.js?v=8" defer></script>
+<script src="lib/zxing.min.js?v=9" defer></script>
+<script src="app.js?v=9" defer></script>
 </body>
 </html>

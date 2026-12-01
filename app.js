@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 8, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 9, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -864,25 +864,59 @@ async function apriScanner(titolo, modo = "flusso", campo = null) {
   $("#scan-title").textContent = titolo || "Inquadra il codice";
   $("#scan-last").textContent = "";
   $("#scanner").hidden = false;
-  const video = $("#scan-video");
   try {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("nessuna fotocamera");
-    SC.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
-    video.srcObject = SC.stream;
-    await video.play();
-    impostaTorcia();
-    const decodifica = await creaDecodificatore();
-    let occupato = false;
-    SC.timer = setInterval(async () => {
-      if (SC.pausa || occupato || video.readyState < 2 || !video.videoWidth) return;
-      occupato = true;
-      try { const testo = await decodifica(video); if (testo) letto(testo); } catch (_) {}
-      occupato = false;
-    }, 200);
+    await avviaFlusso();
   } catch (e) {
     $("#scan-last").textContent = e && e.name === "NotAllowedError" ? "Permesso fotocamera negato: abilitalo nelle impostazioni del browser. Puoi comunque scrivere il codice qui sotto."
       : "Fotocamera non disponibile su questo dispositivo. Scrivi il codice qui sotto o usa una pistola barcode.";
   }
+}
+function vincoliVideo() {
+  const base = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  return S.conf.cameraId ? { ...base, deviceId: { exact: S.conf.cameraId } } : { ...base, facingMode: { ideal: "environment" } };
+}
+async function avviaFlusso() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("nessuna fotocamera");
+  const video = $("#scan-video");
+  try {
+    SC.stream = await navigator.mediaDevices.getUserMedia({ video: vincoliVideo(), audio: false });
+  } catch (e) {
+    if (!S.conf.cameraId || e.name === "NotAllowedError") throw e;
+    delete S.conf.cameraId; idb.set("conf", S.conf);   // fotocamera scelta non più disponibile: torno a quella posteriore
+    SC.stream = await navigator.mediaDevices.getUserMedia({ video: vincoliVideo(), audio: false });
+  }
+  video.srcObject = SC.stream;
+  await video.play();
+  await impostaFotocamera();
+  const decodifica = await creaDecodificatore();
+  let occupato = false;
+  clearInterval(SC.timer);
+  SC.timer = setInterval(async () => {
+    if (SC.pausa || occupato || video.readyState < 2 || !video.videoWidth) return;
+    occupato = true;
+    try { const testo = await decodifica(video); if (testo) letto(testo); } catch (_) {}
+    occupato = false;
+  }, 180);
+}
+function fermaFlusso() {
+  clearInterval(SC.timer); SC.timer = null;
+  if (SC.stream) SC.stream.getTracks().forEach((t) => t.stop());
+  SC.stream = null; $("#scan-video").srcObject = null;
+}
+async function cambiaFotocamera() {
+  try {
+    const tutte = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    const posteriori = tutte.filter((d) => /back|rear|posterior|retro|environment/i.test(d.label));
+    const lista = posteriori.length > 1 ? posteriori : tutte;
+    if (lista.length < 2) return toast("C'è una sola fotocamera disponibile");
+    const attuale = SC.stream?.getVideoTracks()[0]?.getSettings?.().deviceId;
+    const i = lista.findIndex((d) => d.deviceId === attuale);
+    const prossima = lista[(i + 1) % lista.length];
+    S.conf.cameraId = prossima.deviceId; idb.set("conf", S.conf);
+    fermaFlusso();
+    await avviaFlusso();
+    ultimoLetto("Fotocamera: " + (prossima.label || "n. " + ((i + 1) % lista.length + 1)));
+  } catch (_) { toast("Impossibile cambiare fotocamera", true); }
 }
 /* Restituisce una funzione (video) => testo|null.
    Usa il BarcodeDetector nativo se legge QR e DataMatrix (Chrome Android), altrimenti ZXing su un fotogramma copiato in un canvas,
@@ -906,13 +940,18 @@ async function creaDecodificatore() {
   reader.setHints(hints);
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  // tre passaggi a rotazione: [larghezza, altezza, pixel massimi]
+  //  - fascia orizzontale a piena risoluzione: le barre sottili dei codici lineari non vanno ridotte
+  //  - zona centrale: codici 2D piccoli
+  //  - inquadratura intera, ridotta
+  const PASSI = [[1, 0.34, 2200], [0.6, 0.6, 1600], [1, 1, 1280]];
   let giro = 0;
   return async (video) => {
     const vw = video.videoWidth, vh = video.videoHeight;
-    const quota = giro++ % 2 === 0 ? 0.6 : 1;          // 60% centrale, poi intero
-    const cw = Math.round(vw * quota), ch = Math.round(vh * quota);
+    const [qw, qh, max] = PASSI[giro++ % PASSI.length];
+    const cw = Math.round(vw * qw), ch = Math.round(vh * qh);
     const sx = Math.round((vw - cw) / 2), sy = Math.round((vh - ch) / 2);
-    const k = Math.min(1, 1100 / Math.max(cw, ch));     // limita i pixel da analizzare sui telefoni
+    const k = Math.min(1, max / Math.max(cw, ch));
     canvas.width = Math.round(cw * k); canvas.height = Math.round(ch * k);
     ctx.drawImage(video, sx, sy, cw, ch, 0, 0, canvas.width, canvas.height);
     try {
@@ -926,20 +965,50 @@ async function creaDecodificatore() {
   };
 }
 
-function impostaTorcia() {
-  const b = $("#scan-torch"); b.hidden = true;
-  const tr = SC.stream && SC.stream.getVideoTracks ? SC.stream.getVideoTracks()[0] : null;
-  const caps = tr && tr.getCapabilities ? tr.getCapabilities() : {};
-  if (caps.torch) {
-    b.hidden = false; let on = false;
-    b.onclick = async () => { on = !on; try { await tr.applyConstraints({ advanced: [{ torch: on }] }); } catch (_) {} };
+/* Torcia, zoom, messa a fuoco e scelta fotocamera: ogni comando compare solo se il telefono lo supporta. */
+async function impostaFotocamera() {
+  const tr = SC.stream?.getVideoTracks?.()[0];
+  const caps = tr?.getCapabilities ? tr.getCapabilities() : {};
+  const applica = async (v) => { try { await tr.applyConstraints({ advanced: [v] }); return true; } catch (_) { return false; } };
+
+  if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) await applica({ focusMode: "continuous" });
+
+  const torcia = $("#scan-torch"); torcia.hidden = !caps.torch;
+  if (caps.torch) { let on = false; torcia.onclick = async () => { on = !on; await applica({ torch: on }); }; }
+
+  const zoomBox = $("#scan-zoom"); zoomBox.hidden = true; zoomBox.innerHTML = "";
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    const livelli = [1, 2, 3, 4].filter((z) => z >= caps.zoom.min && z <= caps.zoom.max);
+    if (livelli.length > 1) {
+      const scegli = async (z) => { if (await applica({ zoom: z })) { S.conf.zoom = z; idb.set("conf", S.conf); } segna(z); };
+      const segna = (z) => zoomBox.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.z) === z)));
+      zoomBox.innerHTML = livelli.map((z) => `<button type="button" data-z="${z}" aria-pressed="false">${z}x</button>`).join("");
+      zoomBox.onclick = (e) => { const b = e.target.closest("button[data-z]"); if (b) scegli(Number(b.dataset.z)); };
+      zoomBox.hidden = false;
+      const iniziale = livelli.includes(S.conf.zoom) ? S.conf.zoom : livelli.includes(2) ? 2 : livelli[0];
+      await scegli(iniziale);
+    }
   }
+
+  const video = $("#scan-video");
+  const fuoco = Array.isArray(caps.focusMode) && (caps.focusMode.includes("single-shot") || caps.pointsOfInterest);
+  video.onclick = fuoco ? async (e) => {
+    const r = video.getBoundingClientRect();
+    const p = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+    const ok = await applica({ pointsOfInterest: [p], focusMode: caps.focusMode.includes("single-shot") ? "single-shot" : "continuous" });
+    if (ok) ultimoLetto("Messa a fuoco…");
+  } : null;
+
+  const cam = $("#scan-cam"); cam.hidden = true;
+  try {
+    const n = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput").length;
+    cam.hidden = n < 2;
+    cam.onclick = cambiaFotocamera;
+  } catch (_) {}
 }
 function chiudiScanner() {
   SC.aperto = false;
-  clearInterval(SC.timer); SC.timer = null;
-  if (SC.stream) SC.stream.getTracks().forEach((t) => t.stop());
-  SC.stream = null; $("#scan-video").srcObject = null;
+  fermaFlusso();
   $("#scanner").hidden = true;
 }
 function pausaScanner() { if (SC.aperto) { SC.pausa = true; $("#scanner").hidden = true; } }
