@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 16, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 17, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -924,7 +924,7 @@ function rigaAsset(ms, liv, arrivato) {
 
 function renderCerca(app) {
   app.innerHTML = `
-    <h1>Cerca</h1>
+    <div class="row"><h1 class="grow">Cerca</h1><button class="btn" data-act="home">Indietro</button></div>
     <input id="c-q" value="${esc(S.cerca)}" placeholder="Codice, nome postazione, linea o asset">
     <div class="list" id="c-res"></div>`;
   risultatiCerca();
@@ -944,7 +944,8 @@ function risultatiCerca() {
   out.sort((a, b) => (isPost(b) - isPost(a)) || percorso(a.ms).localeCompare(percorso(b.ms), "it") || String(a.art).localeCompare(String(b.art)));
   $("#c-res").innerHTML = out.map((n) => `<button class="item ${S.postOk.has(n.ms) ? "s-ok" : ""}" data-${isPost(n) ? "post" : "asset"}="${esc(n.ms)}">
       <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${isPost(n) ? `<span class="pill${S.postOk.has(n.ms) ? " ok" : ""}">${S.postOk.has(n.ms) ? "Verificata" : "Postazione"}</span>` : ""}
-      <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato.</p>`;
+      <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato per "${esc(S.cerca.trim())}".</p>
+      <div class="row"><button class="btn grow" data-act="cerca-pulisci">Cancella ricerca</button><button class="btn grow" data-act="home">Indietro</button></div>`;
 }
 
 const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso", nota: "Nota" };
@@ -1303,6 +1304,7 @@ document.addEventListener("click", async (e) => {
       break;
     case "scan": apriScanner(S.post ? "Codice postazione o asset" : "Codice postazione"); break;
     case "cerca": S.view = "cerca"; render(); break;
+    case "cerca-pulisci": S.cerca = ""; render(); break;
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
