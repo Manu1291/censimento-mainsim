@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 13, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 14, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -531,6 +531,46 @@ function dismetti(ms) {
     });
 }
 
+const RE_DA_ASSEGNARE = /^(asset )?da assegnare$/i;
+function categorieDaAssegnare() {
+  const L = [];
+  for (const n of S.nodi.values()) if (RE_DA_ASSEGNARE.test(String(n.t || "").trim()) && n.st !== "Cancellato") L.push(n);
+  return L;
+}
+// la categoria "da assegnare" più vicina risalendo dalla postazione (di solito quella del reparto), altrimenti quella generale
+function destinazioneDaAssegnare(post) {
+  let x = S.nodi.get(post), g = 0;
+  while (x && g++ < 40) {
+    const c = (S.figli.get(x.ms) || []).map((id) => S.nodi.get(id)).find((k) => k && RE_DA_ASSEGNARE.test(String(k.t || "").trim()) && k.st !== "Non in servizio");
+    if (c) return c;
+    x = x.prt ? S.nodi.get(x.prt) : null;
+  }
+  return categorieDaAssegnare().find((k) => /^asset da assegnare$/i.test(k.t)) || null;
+}
+function mettiDaAssegnare(ms) {
+  pausaScanner();
+  const n = S.nodi.get(ms), dest = destinazioneDaAssegnare(S.post);
+  const opzioni = categorieDaAssegnare().map((c) => ({ ms: c.ms, txt: (percorso(c.ms) ? percorso(c.ms) + " › " : "") + c.t }))
+    .sort((a, b) => a.txt.localeCompare(b.txt, "it"));
+  if (!opzioni.length) return toast("Nei dati non c'è nessuna categoria 'da assegnare'", true);
+  apriSheet(`
+    <h1>Togliere l'asset dalla postazione?</h1>
+    <p><b class="code">${esc(n.art || "senza codice")}</b> ${esc(n.t)}${n.s ? `<br><span class="muted">S/N ${esc(n.s)}</span>` : ""}</p>
+    <label><span>Spostalo in</span><select id="da-dest">${opzioni.map((o) => `<option value="${esc(o.ms)}"${dest && o.ms === dest.ms ? " selected" : ""}>${esc(o.txt)}</option>`).join("")}</select></label>
+    <label><span>Motivo (facoltativo)</span><input id="da-nota" placeholder="es. non usato in questa postazione, in attesa di collocazione…"></label>
+    <div class="actions">
+      <button class="btn primary" data-act="si">Sposta in da assegnare</button>
+      <button class="btn" data-act="no">Annulla</button>
+    </div>`, async (act) => {
+      if (act === "si") {
+        const a = $("#da-dest").value, nota = $("#da-nota").value.trim();
+        await registra({ tipo: "sposta", ms, da: n.prt || "", a, post: S.post, daAssegnare: true, nota });
+        toast((n.art || n.t) + " spostato in " + (S.nodi.get(a)?.t || "da assegnare"));
+      }
+      chiudiSheet(); render(); riprendiScanner();
+    });
+}
+
 function aggiungiEsistente() {
   pausaScanner();
   const qui = S.nodi.get(S.post);
@@ -788,6 +828,12 @@ function renderPost(app) {
       ${L.length ? L.map((x) => rigaAsset(x.ms, x.liv, arrivati.includes(x.ms))).join("") : `<p class="muted">Nessun asset registrato in MAINSIM sotto questa postazione.</p>`}
     </div>
     ${(() => {
+      const tolti = S.mod.filter((m) => m.tipo === "sposta" && m.daAssegnare && m.post === S.post);
+      return tolti.length ? `<h2>Tolti e messi da assegnare (${tolti.length})</h2><div class="list">${tolti.map((m) =>
+        `<div class="item s-move"><span class="t">${esc(etichetta(m.ms))}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
+         <span class="sub">In ${esc(percorso(m.a) ? percorso(m.a) + " › " : "")}${esc(S.nodi.get(m.a)?.t || "")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div>` : "";
+    })()}
+    ${(() => {
       const dism = S.mod.filter((m) => m.tipo === "dismissione" && m.post === S.post);
       return dism.length ? `<h2>Dismessi da questa postazione (${dism.length})</h2><div class="list">${dism.map((m) =>
         `<div class="item s-miss"><span class="t">${esc(etichetta(m.ms))}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
@@ -811,7 +857,7 @@ function rigaAsset(ms, liv, arrivato) {
     : n.nuovo ? `<span class="pill new">Nuovo</span>` : `<span class="pill">Da verificare</span>`;
   const padre = liv > 0 ? S.nodi.get(n.prt) : null;
   const campo = (etichetta, valore, mono) => `<div><dt>${etichetta}</dt><dd${mono ? ' class="code"' : ""}>${valore ? esc(valore) : '<span class="vuoto">—</span>'}</dd></div>`;
-  const dismetti = `<button class="btn small" data-dismetti="${esc(ms)}">Dismetti</button>`;
+  const dismetti = `<button class="btn small" data-dismetti="${esc(ms)}">Dismetti</button><button class="btn small" data-da-assegnare="${esc(ms)}">Da assegnare</button>`;
   const azioni = st === "ok"
     ? `<button class="btn small" data-annulla-stato="${esc(ms)}">Annulla</button><button class="btn small" data-asset="${esc(ms)}">Modifica</button>`
     : st === "miss"
@@ -877,7 +923,7 @@ function renderMod(app) {
         : m.tipo === "dismissione" ? `${etichetta(m.ms)} da ${etichetta(m.post)} → ${m.a ? etichetta(m.a) : "stato Dismesso"}${m.nota ? " (" + m.nota + ")" : ""}`
         : m.tipo === "verifica" || m.tipo === "mancante" ? `${etichetta(m.ms)} in ${etichetta(m.post)}`
         : etichetta(m.ms);
-      return `<div class="item"><span class="t">${esc(NOMI_MOD[m.tipo] || m.tipo)}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
+      return `<div class="item"><span class="t">${esc(m.daAssegnare ? "Messo da assegnare" : (NOMI_MOD[m.tipo] || m.tipo))}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
         <span class="sub">${esc(det)} · ${esc(new Date(m.ts).toLocaleString("it-IT"))}</span></div>`;
     }).join("")}</div>
     ${S.mod.length ? `<button class="btn danger" data-act="svuota">Svuota modifiche (dopo l'export)</button>` : ""}`;
@@ -1127,10 +1173,11 @@ function scanCampo(sel, titolo) {
 
 /* ---------- eventi ---------- */
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato],[data-dismetti]");
+  const t = e.target.closest("[data-act],[data-asset],[data-post],[data-undo],[data-gruppo],[data-anom-apri],[data-anom-rinvia],[data-anom-riprendi],[data-approva],[data-manca],[data-annulla-stato],[data-dismetti],[data-da-assegnare]");
   if (!t) return;
   if (t.closest("#sheet")) { if (t.dataset.act && sheetHandler) { e.preventDefault(); sheetHandler(t.dataset.act); } return; }
   if (t.dataset.dismetti) return dismetti(t.dataset.dismetti);
+  if (t.dataset.daAssegnare) return mettiDaAssegnare(t.dataset.daAssegnare);
   if (t.dataset.approva) { await registra({ tipo: "verifica", ms: t.dataset.approva, post: S.post }); feedback(true); return render(); }
   if (t.dataset.manca) { await registra({ tipo: "mancante", ms: t.dataset.manca, post: S.post }); return render(); }
   if (t.dataset.annullaStato) {
