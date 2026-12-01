@@ -162,3 +162,9 @@ label > span { font-weight: 600; }
 .sugg .chip { font: inherit; font-size: 14px; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line, #ccc); background: var(--info-bg); color: inherit; cursor: pointer; }
 .sugg .sugg-tit { font-size: 13px; color: var(--muted); align-self: center; }
 .sugg .chip-top { font-weight: 700; border-color: var(--fg); }
+details.sez > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+details.sez > summary::-webkit-details-marker { display: none; }
+details.sez > summary::before { content: "▸"; font-size: 14px; color: var(--muted); transition: transform .15s; }
+details.sez[open] > summary::before { transform: rotate(90deg); }
+details.sez > summary h2 { margin: 0; }
+details.sez > .list { margin-top: 8px; }

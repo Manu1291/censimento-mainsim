@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 20, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 21, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -417,6 +417,15 @@ function collegaProduttoreModello(selPr, selM, selT) {
   mostraDesc();
   return mostraDesc;
 }
+
+// Sezioni apribili/chiudibili nella pagina postazione: lo stato resta salvato sul telefono
+function sezChiusa(k) { return !!(S.conf.sezChiuse && S.conf.sezChiuse[k]); }
+document.addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.dataset.sez) return;
+  S.conf.sezChiuse = Object.assign({}, S.conf.sezChiuse, { [d.dataset.sez]: !d.open });
+  idb.set("conf", S.conf);
+}, true);
 
 function schedaAsset(ms, avviso) {
   const n = S.nodi.get(ms);
@@ -948,15 +957,15 @@ function renderPost(app) {
     </div>
     ${(() => {
       const tolti = S.mod.filter((m) => m.tipo === "sposta" && m.daAssegnare && m.post === S.post);
-      return tolti.length ? `<h2>Tolti e messi da assegnare (${tolti.length})</h2><div class="list">${tolti.map((m) =>
+      return tolti.length ? `<details class="sez" data-sez="tolti"${sezChiusa("tolti") ? "" : " open"}><summary><h2>Tolti e messi da assegnare (${tolti.length})</h2></summary><div class="list">${tolti.map((m) =>
         `<div class="item s-move"><span class="t">${esc(etichetta(m.ms))}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
-         <span class="sub">In ${esc(percorso(m.a) ? percorso(m.a) + " › " : "")}${esc(S.nodi.get(m.a)?.t || "")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div>` : "";
+         <span class="sub">In ${esc(percorso(m.a) ? percorso(m.a) + " › " : "")}${esc(S.nodi.get(m.a)?.t || "")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div></details>` : "";
     })()}
     ${(() => {
       const dism = S.mod.filter((m) => m.tipo === "dismissione" && m.post === S.post);
-      return dism.length ? `<h2>Dismessi da questa postazione (${dism.length})</h2><div class="list">${dism.map((m) =>
+      return dism.length ? `<details class="sez" data-sez="dismessi"${sezChiusa("dismessi") ? "" : " open"}><summary><h2>Dismessi da questa postazione (${dism.length})</h2></summary><div class="list">${dism.map((m) =>
         `<div class="item s-miss"><span class="t">${esc(etichetta(m.ms))}</span><button class="btn small" data-undo="${esc(m.id)}">Annulla</button>
-         <span class="sub">Spostato in ${esc(m.a ? etichetta(m.a) : "—")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div>` : "";
+         <span class="sub">Spostato in ${esc(m.a ? etichetta(m.a) : "—")}${m.nota ? " · " + esc(m.nota) : ""}</span></div>`).join("")}</div></details>` : "";
     })()}
     <div class="actions" style="display:grid;gap:8px">
       <button class="btn" data-act="mod-post">Modifica codice / nome / note postazione</button>
