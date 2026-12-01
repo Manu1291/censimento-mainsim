@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 11, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 12, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -372,24 +372,61 @@ function schedaAsset(ms, avviso) {
         <button class="btn danger grow" data-act="manca"${st === "miss" ? " disabled" : ""}>✗ Manca</button></div>` : ""}
       ${S.post && dove !== S.post ? `<button class="btn" data-act="sposta">Sposta in ${esc(S.nodi.get(S.post).art || "postazione aperta")}</button>` : ""}
       <button class="btn" data-act="chiudi">Chiudi</button>
-    </div>`, async (act) => {
+    </div>
+    <div class="panel conferma" id="f-conferma" hidden></div>`, async (act) => {
       if (act === "scan-s") return scanCampo("#f-s", "Leggi il seriale");
       if (act === "scan-m") return scanCampo("#f-m", "Leggi il modello");
-      if (act === "salva") {
+
+      const NOMI = { t: "Descrizione", s: "Seriale", m: "Modello", pr: "Produttore", st: "Stato" };
+      const leggi = () => {
         const campi = {};
         for (const [k, sel] of [["t", "#f-t"], ["s", "#f-s"], ["m", "#f-m"], ["pr", "#f-pr"], ["st", "#f-st"]]) {
           const v = $(sel).value.trim();
           if (v !== (n[k] || "")) campi[k] = v;
         }
-        const notaCambiata = await salvaNota(ms, $("#f-nota").value);
-        if (Object.keys(campi).length) await registra({ tipo: "modifica", ms, campi, prima: Object.fromEntries(Object.keys(campi).map((k) => [k, n[k] || ""])) });
-        if (Object.keys(campi).length || notaCambiata) toast("Modifiche salvate");
-        chiudiSheet(); render(); riprendiScanner(); return;
+        const nota = $("#f-nota").value.trim();
+        return { campi, nota, notaCambia: nota !== (S.note.get(ms) || "") };
+      };
+      const salvaDati = async (d) => {
+        if (d.notaCambia) await salvaNota(ms, d.nota);
+        if (Object.keys(d.campi).length) await registra({ tipo: "modifica", ms, campi: d.campi, prima: Object.fromEntries(Object.keys(d.campi).map((k) => [k, n[k] || ""])) });
+      };
+      const azioneStato = async (a) => {
+        if (a === "ok") await registra({ tipo: "verifica", ms, post: S.post });
+        if (a === "manca") await registra({ tipo: "mancante", ms, post: S.post });
+        if (a === "sposta") { await registra({ tipo: "sposta", ms, da: n.prt || "", a: S.post }); await registra({ tipo: "verifica", ms, post: S.post }); }
+      };
+      const fine = (msg) => { if (msg) toast(msg); chiudiSheet(); render(); riprendiScanner(); };
+      const ETICHETTE = { ok: "segna Presente", manca: "segna Manca", sposta: "sposta qui", chiudi: "chiudi" };
+
+      if (act === "conf-no") { $("#f-conferma").hidden = true; return; }
+      if (act === "esci") return fine();
+      if (act.startsWith("conf-si:")) {
+        const a = act.slice(8), d = leggi();
+        await salvaDati(d);
+        if (a !== "chiudi") await azioneStato(a);
+        return fine("Modifiche salvate" + (a !== "chiudi" ? " e asset aggiornato" : ""));
       }
-      if (act === "ok") await registra({ tipo: "verifica", ms, post: S.post });
-      if (act === "manca") await registra({ tipo: "mancante", ms, post: S.post });
-      if (act === "sposta") { await registra({ tipo: "sposta", ms, da: n.prt || "", a: S.post }); await registra({ tipo: "verifica", ms, post: S.post }); }
-      chiudiSheet(); render(); riprendiScanner();
+
+      const d = leggi();
+      const cambiato = Object.keys(d.campi).length > 0 || d.notaCambia;
+      if (act === "salva") { await salvaDati(d); return fine(cambiato ? "Modifiche salvate" : ""); }
+      if ((act === "ok" || act === "manca" || act === "sposta" || act === "chiudi") && cambiato) {
+        // dati modificati ma non salvati: chiedo conferma prima di procedere
+        const righe = Object.entries(d.campi).map(([k, v]) => `<li><b>${NOMI[k]}:</b> "${esc(n[k] || "")}" → "${esc(v)}"</li>`);
+        if (d.notaCambia) righe.push(`<li><b>Nota:</b> ${d.nota ? '"' + esc(d.nota) + '"' : "cancellata"}</li>`);
+        const box = $("#f-conferma");
+        box.innerHTML = `<p><b>Hai modificato i dati di questo asset:</b></p><ul class="lista-mod">${righe.join("")}</ul>
+          <button class="btn primary" data-act="conf-si:${act}">Salva modifiche e ${ETICHETTE[act]}</button>
+          ${act === "chiudi" ? `<button class="btn danger" data-act="esci">Esci senza salvare</button>` : ""}
+          <button class="btn" data-act="conf-no">Torna alla scheda</button>`;
+        box.hidden = false;
+        box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return;
+      }
+      if (act === "chiudi") return fine();
+      await azioneStato(act);
+      fine();
     });
 }
 
