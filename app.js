@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 25, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 26, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1275,10 +1275,10 @@ function analizzaUnione(d) {
   const conflitti = [...new Set(nuove.filter((m) => TIPI_STATO.has(m.tipo) && m.tipo !== "verifica" && mie.has(m.ms) && mie.get(m.ms) !== m.op).map((m) => m.ms))];
   return { nuove, gia: d.modifiche.length - nuove.length, conflitti };
 }
-// Per ogni asset in conflitto dice prima dell'unione cosa succederà: da decidere (Approva/Scarta) o ultima modifica applicata
-function esitiConflitti(conflitti, nuove) {
-  const unione = S.mod.concat(nuove).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
-  const { sospesi } = calcolaSospesi(unione);
+// Per ogni asset in conflitto dice prima dell'unione cosa succederà: da decidere qui (resta / da assegnare) o ultima modifica applicata
+function nodoUnione(ms, nuove) { return S.nodi.get(ms) || nuove.find((m) => (m.tipo === "nuova_postazione" || m.tipo === "nuovo_asset") && m.ms === ms)?.dati; }
+function nomeUnione(ms, nuove) { const n = nodoUnione(ms, nuove); return n ? [n.art, n.t].filter(Boolean).join(" – ") : ms; }
+function esitiConflitti(conflitti, nuove, unione, sospesi) {
   const daDecidere = new Set([...sospesi.values()].map((x) => x.e.ms));
   const idSospesi = new Set(sospesi.keys());
   const hm = (ts) => new Date(ts).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
@@ -1291,12 +1291,12 @@ function esitiConflitti(conflitti, nuove) {
     const storia = ev.map((m) => `${esc(m.op || "?")} ${hm(m.ts)} ${esc(cosa(m))}`).join("<br>");
     const valido = ev.filter((m) => !idSospesi.has(m.id)).pop();
     const esito = daDecidere.has(ms)
-      ? `<span class="pill move">Da decidere dopo l'unione</span>`
+      ? `<span class="pill move">Da decidere qui sotto</span>`
       : `<span class="pill ok">Applicato: ${esc(valido ? cosa(valido) : "—")}</span>`;
     return `<div class="item${daDecidere.has(ms) ? " s-move" : ""}"><span class="t">${esc(S.nodi.get(ms) ? etichetta(ms) : [nodo(ms)?.art, nodo(ms)?.t].filter(Boolean).join(" – ") || ms)}</span>${esito}<span class="sub">${storia}</span></div>`;
   });
   const n = conflitti.filter((ms) => daDecidere.has(ms)).length;
-  return `${n ? `<p class="muted">Per <b>${n}</b> di questi decidi tu dopo l'unione, nel riquadro <b>Spostamenti da verificare</b> in prima pagina (Approva / Scarta). Per gli altri vale l'ultima modifica.</p>` : `<p class="muted">Per tutti vale l'ultima modifica in ordine di tempo.</p>`}
+  return `${n ? `<p class="muted">Per <b>${n}</b> di questi decidi tu qui sotto, prima di unire. Per gli altri vale l'ultima modifica.</p>` : `<p class="muted">Per tutti vale l'ultima modifica in ordine di tempo.</p>`}
     <div class="list">${righe.join("")}</div>`;
 }
 function proponiUnione(d, nomeFile) {
@@ -1309,18 +1309,40 @@ function proponiUnione(d, nomeFile) {
   const nelFile = new Set(d.modifiche.map((m) => m && m.id));
   const soloQui = S.mod.filter((m) => !nelFile.has(m.id));
   const dopo = d.esportato ? soloQui.filter((m) => m.ts > d.esportato).length : 0;
+  // spostamenti in "da assegnare" da decidere PRIMA di unire (regola di calcolaSospesi)
+  const unione = S.mod.concat(nuove).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const { sospesi } = calcolaSospesi(unione);
+  const daDec = nuove.length ? [...sospesi.values()] : [];
+  const scelte = new Map();   // id spostamento -> "ok" (da assegnare) | "no" (resta in postazione)
+  const hm = (ts) => new Date(ts).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const pannelloDecisioni = () => `
+      <h2>Decidi prima di unire (${scelte.size}/${daDec.length})</h2>
+      <p class="muted">Messi "da assegnare" dopo che un collega li aveva messi in una postazione. Scegli dove devono stare: le scelte vengono unite insieme alle modifiche.</p>
+      <div class="row"><button class="btn small grow" data-act="dec-tutti-no">Tutti: restano in postazione</button><button class="btn small grow" data-act="dec-tutti-ok">Tutti: da assegnare</button></div>
+      <div class="list">${daDec.map(({ e, prima }) => {
+        const sc = scelte.get(e.id), post = nodoUnione(prima.a, nuove);
+        return `<div class="item ${sc ? "s-ok" : "s-move"}"><span class="t">${esc(nomeUnione(e.ms, nuove))}</span>
+          <span class="sub">${esc(prima.op || "?")} ${esc(hm(prima.ts))} → ${esc(nomeUnione(prima.a, nuove))}<br>${esc(e.op || "?")} ${esc(hm(e.ts))} → da assegnare${e.nota ? " · " + esc(e.nota) : ""}</span>
+          <span class="row"><button class="btn small${sc === "no" ? " primary" : ""}" data-act="dec-no:${esc(e.id)}">Resta in ${esc(post?.art || "postazione")}</button><button class="btn small${sc === "ok" ? " primary" : ""}" data-act="dec-ok:${esc(e.id)}">Da assegnare</button></span></div>`;
+      }).join("")}</div>`;
+  const etichettaUnisci = () => daDec.length && scelte.size < daDec.length ? `Decidi prima ${daDec.length - scelte.size} spostamenti` : `Unisci ${nuove.length} modifiche${daDec.length ? " e " + daDec.length + " decisioni" : ""}`;
+  const aggiornaDecisioni = () => {
+    $("#dec-box").innerHTML = pannelloDecisioni();
+    const b = $('#sheet [data-act="unisci"]'); b.textContent = etichettaUnisci(); b.disabled = !nuove.length || scelte.size < daDec.length;
+  };
   apriSheet(`
     <h1>Unisci modifiche</h1>
     <p class="muted">${esc(nomeFile || "")}<br>Operatore <b>${esc(d.operatore || "—")}</b> · esportato il ${esc(quando)}</p>
     <div class="panel">
       <p><b>${nuove.length}</b> modifiche nuove da aggiungere · ${gia} già presenti su questo telefono (ignorate)</p>
       ${conflitti.length ? `<p class="pill move" style="white-space:normal">${conflitti.length} asset cambiati sia qui sia nel file: ecco cosa succede a ciascuno</p>
-        ${esitiConflitti(conflitti, nuove)}` : ""}
+        ${esitiConflitti(conflitti, nuove, unione, sospesi)}` : ""}
       ${fonteDiversa ? `<p class="pill miss" style="white-space:normal">Il file è stato fatto su un altro export MAINSIM (${esc(d.fonte)}; qui: ${esc(S.dati.fonte)}). Alcuni codici potrebbero non corrispondere.</p>` : ""}
       ${ignoti ? `<p class="pill miss" style="white-space:normal">${ignoti} modifiche riguardano asset che non sono nel file dati di questo telefono.</p>` : ""}
     </div>
+    ${daDec.length ? `<div class="panel conferma" id="dec-box">${pannelloDecisioni()}</div>` : ""}
     <div class="actions">
-      <button class="btn primary" data-act="unisci"${nuove.length ? "" : " disabled"}>Unisci ${nuove.length} modifiche</button>
+      <button class="btn primary" data-act="unisci"${nuove.length && !daDec.length ? "" : " disabled"}>${etichettaUnisci()}</button>
       <button class="btn" data-act="chiudi">Annulla</button>
     </div>
     <div class="panel">
@@ -1340,13 +1362,19 @@ function proponiUnione(d, nomeFile) {
       }
       if (act === "sost-no") { $("#sost-conf").hidden = true; return; }
       if (act === "sost-si") return sostituisci();
-      if (act !== "unisci") return;
-      S.mod = S.mod.concat(nuove).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+      if (act.startsWith("dec-")) {
+        if (act === "dec-tutti-ok" || act === "dec-tutti-no") daDec.forEach((x) => scelte.set(x.e.id, act === "dec-tutti-ok" ? "ok" : "no"));
+        else { const [k, id] = act.split(":"); scelte.set(id, k === "dec-ok" ? "ok" : "no"); }
+        return aggiornaDecisioni();
+      }
+      if (act !== "unisci" || scelte.size < daDec.length) return;
+      const decisioni = daDec.map(({ e }) => ({ id: uid(), ts: ora(), op: S.conf.operatore || "", tipo: scelte.get(e.id) === "ok" ? "conferma_spostamento" : "scarta_spostamento", rif: e.id, ms: e.ms }));
+      S.mod = S.mod.concat(nuove, decisioni).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
       await idb.set("mod", S.mod);
       ricostruisci(); aggiornaSync();
       chiudiSheet(); S.view = "home"; S.post = null; render();
       if ((S.sospesi || []).length) {
-        toast("Unite " + nuove.length + " modifiche · " + S.sospesi.length + " spostamenti da decidere qui sotto");
+        toast("Unite " + nuove.length + " modifiche · restano " + S.sospesi.length + " spostamenti da decidere qui sotto");
         const box = $("#sospesi"); if (box) box.scrollIntoView({ block: "start" });
       } else toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
     });
