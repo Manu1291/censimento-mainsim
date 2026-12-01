@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 26, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 27, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -890,7 +890,7 @@ async function cercaAggiornamenti(manuale) {
       if (manuale) toast("Disponibile la versione " + v.versione);
     } else {
       S.nuovaVersione = null;
-      if (manuale) toast("Hai già l'ultima versione (v" + APP_VERSIONE.numero + ")");
+      if (manuale) toast("L'app è già aggiornata: versione " + APP_VERSIONE.numero + ", non serve fare altro");
     }
     render();
   } catch (_) {
@@ -937,8 +937,9 @@ function renderVuoto(app) {
     ${pieVersione()}`;
 }
 function pieVersione() {
+  // il pulsante "Aggiorna ora" compare anche qui, accanto a "Cerca aggiornamenti", non solo in cima alla pagina
   return `<div class="row"><span class="muted grow">Versione ${APP_VERSIONE.numero} – ${esc(APP_VERSIONE.data)}</span>
-    <button class="btn small" data-act="aggiornamenti">Cerca aggiornamenti</button></div>`;
+    ${S.nuovaVersione ? `<button class="btn small primary" data-act="aggiorna-ora">Aggiorna ora alla v${esc(S.nuovaVersione.versione)}</button>` : `<button class="btn small" data-act="aggiornamenti">Cerca aggiornamenti</button>`}</div>`;
 }
 
 function renderHome(app) {
