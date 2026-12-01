@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 12, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 13, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -915,7 +915,7 @@ const SC = { stream: null, timer: null, reader: null, modo: "flusso", campo: nul
 const FORMATI = ["qr_code", "data_matrix", "code_128", "code_39", "code_93", "ean_13", "ean_8", "itf", "upc_a", "codabar"];
 
 async function apriScanner(titolo, modo = "flusso", campo = null) {
-  SC.modo = modo; SC.campo = campo; SC.pausa = false; SC.aperto = true;
+  SC.modo = modo; SC.campo = campo; SC.pausa = false; SC.aperto = true; SC.provataVirtuale = false;
   $("#scan-title").textContent = titolo || "Inquadra il codice";
   $("#scan-last").textContent = "";
   $("#scanner").hidden = false;
@@ -942,6 +942,7 @@ async function avviaFlusso() {
   }
   video.srcObject = SC.stream;
   await video.play();
+  if (await preferisciFotocameraVirtuale()) return;   // riavviato con la fotocamera migliore
   await impostaFotocamera();
   const decodifica = await creaDecodificatore();
   let occupato = false;
@@ -953,7 +954,24 @@ async function avviaFlusso() {
     occupato = false;
   }, 180);
 }
+/* Sugli iPhone con più obiettivi il browser vede anche fotocamere "virtuali" (Triple / Dual Wide) che passano da sole
+   all'obiettivo adatto da vicino. Se ci sono e l'utente non ha scelto una fotocamera, si usa quella (una volta per apertura). */
+async function preferisciFotocameraVirtuale() {
+  if (S.conf.cameraId || SC.provataVirtuale) return false;
+  SC.provataVirtuale = true;
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+    const pref = devs.find((d) => /tripl/i.test(d.label)) || devs.find((d) => /dual wide|doppia grandangol/i.test(d.label)) || devs.find((d) => /\bdual\b|doppia/i.test(d.label));
+    const attuale = SC.stream?.getVideoTracks()[0]?.getSettings?.().deviceId;
+    if (!pref || pref.deviceId === attuale) return false;
+    S.conf.cameraId = pref.deviceId; S.conf.cameraAuto = true; idb.set("conf", S.conf);
+    fermaFlusso();
+    await avviaFlusso();
+    return true;
+  } catch (_) { return false; }
+}
 function fermaFlusso() {
+  clearInterval(SC.fuocoTimer); SC.fuocoTimer = null;
   clearInterval(SC.timer); SC.timer = null;
   if (SC.stream) SC.stream.getTracks().forEach((t) => t.stop());
   SC.stream = null; $("#scan-video").srcObject = null;
@@ -967,7 +985,7 @@ async function cambiaFotocamera() {
     const attuale = SC.stream?.getVideoTracks()[0]?.getSettings?.().deviceId;
     const i = lista.findIndex((d) => d.deviceId === attuale);
     const prossima = lista[(i + 1) % lista.length];
-    S.conf.cameraId = prossima.deviceId; idb.set("conf", S.conf);
+    S.conf.cameraId = prossima.deviceId; S.conf.cameraAuto = false; idb.set("conf", S.conf);
     fermaFlusso();
     await avviaFlusso();
     ultimoLetto("Fotocamera: " + (prossima.label || "n. " + ((i + 1) % lista.length + 1)));
@@ -1054,12 +1072,29 @@ async function impostaFotocamera() {
     if (ok) ultimoLetto("Messa a fuoco…");
   } : null;
 
+  // Android: rinnovo periodico della messa a fuoco al centro, dove il telefono lo consente
+  clearInterval(SC.fuocoTimer);
+  if (Array.isArray(caps.focusMode) && caps.focusMode.includes("single-shot") && caps.pointsOfInterest) {
+    SC.fuocoTimer = setInterval(() => { if (!SC.pausa) applica({ pointsOfInterest: [{ x: 0.5, y: 0.5 }], focusMode: "single-shot" }); }, 2500);
+  }
+
   const cam = $("#scan-cam"); cam.hidden = true;
   try {
     const n = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput").length;
     cam.hidden = n < 2;
     cam.onclick = cambiaFotocamera;
   } catch (_) {}
+
+  // riga informativa: quale fotocamera e cosa supporta (utile per capire i limiti del telefono)
+  const set = tr?.getSettings ? tr.getSettings() : {};
+  const info = [
+    tr?.label || "fotocamera",
+    set.width && set.height ? `${set.width}×${set.height}` : "",
+    caps.zoom ? "zoom sì" : "zoom no",
+    Array.isArray(caps.focusMode) ? "fuoco: " + caps.focusMode.join("/") : "fuoco gestito dal telefono",
+    caps.torch ? "torcia sì" : "",
+  ].filter(Boolean).join(" · ");
+  $("#scan-info").textContent = info + (S.conf.cameraAuto ? " (scelta automatica)" : "");
 }
 function chiudiScanner() {
   SC.aperto = false;
