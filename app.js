@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 27, data: "01/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 28, data: "01/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -536,11 +536,22 @@ function schedaAsset(ms, avviso) {
         <button class="btn grow" data-act="ok"${st === "ok" ? " disabled" : ""}>✓ Presente</button>
         <button class="btn danger grow" data-act="manca"${st === "miss" ? " disabled" : ""}>✗ Manca</button></div>` : ""}
       ${S.post && dove !== S.post ? `<button class="btn" data-act="sposta">Sposta in ${esc(S.nodi.get(S.post).art || "postazione aperta")}</button>` : ""}
+      <button class="btn" data-act="associa">${dove ? "Cambia postazione" : "Associa a una postazione"}</button>
+      <div class="panel" id="f-assoc" hidden>
+        <label><span>Postazione dove si trova</span><div class="field-scan"><input id="f-post-q" autocapitalize="characters" autocomplete="off" placeholder="codice o nome, es. CO-067"><button class="btn small" type="button" data-act="scan-post">Scansiona</button></div></label>
+        <div class="list" id="f-post-res"></div>
+      </div>
       ${S.post ? `<button class="btn" data-act="duplica">Nuovo asset con questi dati</button>` : ""}
       <button class="btn" data-act="chiudi">Chiudi</button>
     </div>
     <div class="panel conferma" id="f-conferma" hidden></div>`, async (act) => {
       if (act === "scan-s") return scanCampo("#f-s", "Leggi il seriale");
+      if (act === "scan-post") return scanCampo("#f-post-q", "Leggi il codice della postazione");
+      if (act === "associa") {
+        const box = $("#f-assoc"); box.hidden = !box.hidden;
+        if (!box.hidden) { risultatiAssocia(ms); box.scrollIntoView({ block: "nearest", behavior: "smooth" }); $("#f-post-q").focus(); }
+        return;
+      }
       if (act === "scan-m") return scanCampo("#f-m", "Leggi il modello");
 
       const NOMI = { t: "Descrizione", s: "Seriale", m: "Modello", pr: "Produttore", st: "Stato" };
@@ -566,6 +577,13 @@ function schedaAsset(ms, avviso) {
       const ETICHETTE = { ok: "segna Presente", manca: "segna Manca", sposta: "sposta qui", chiudi: "chiudi", duplica: "crea il nuovo asset" };
       const duplica = () => { chiudiSheet(); formNuovoAsset("", ms); };
 
+      if (act.startsWith("assoc:")) {
+        // associa l'asset alla postazione scelta; eventuali dati modificati nella scheda si salvano insieme
+        const a = act.slice(6), d = leggi();
+        await salvaDati(d);
+        if (S.nodi.get(ms).prt !== a) await registra({ tipo: "sposta", ms, da: S.nodi.get(ms).prt || "", a });
+        return fine("Associato a " + etichetta(a) + (Object.keys(d.campi).length || d.notaCambia ? " · modifiche salvate" : ""));
+      }
       if (act === "conf-no") { $("#f-conferma").hidden = true; return; }
       if (act === "esci") return fine();
       if (act === "duplica-senza") return duplica();
@@ -600,6 +618,24 @@ function schedaAsset(ms, avviso) {
       fine();
     });
   collegaProduttoreModello("#f-pr", "#f-m", "#f-t", ms);
+  $("#f-post-q").addEventListener("input", () => risultatiAssocia(ms));
+}
+// Elenco delle postazioni (ultimo livello) per associare un asset dalla sua scheda
+function risultatiAssocia(ms) {
+  const box = $("#f-post-res"); if (!box) return;
+  const k = ($("#f-post-q").value || "").trim().toLowerCase();
+  const attuale = postazioneDi(ms);
+  const foglia = (n) => isPost(n) && n.st !== "Cancellato" && n.st !== "Dismesso" && !(S.figli.get(n.ms) || []).some((c) => isPost(S.nodi.get(c)));
+  let L;
+  if (!k) L = [S.post, S.conf.ultima].filter((x, i, a) => x && a.indexOf(x) === i && S.nodi.get(x) && x !== attuale).map((x) => S.nodi.get(x));
+  else {
+    const esatto = norm(k);
+    L = [...S.nodi.values()].filter((n) => foglia(n) && n.ms !== attuale && ((n.art || "") + " " + (n.t || "") + " " + percorso(n.ms)).toLowerCase().includes(k))
+      .sort((a, b) => (norm(b.art) === esatto) - (norm(a.art) === esatto) || String(a.art || "~").localeCompare(String(b.art || "~"), "it", { numeric: true }))
+      .slice(0, 30);
+  }
+  box.innerHTML = L.map((n) => `<button class="item" type="button" data-act="assoc:${esc(n.ms)}"><span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span><span class="sub">${esc(percorso(n.ms))}</span></button>`).join("")
+    || `<p class="muted">${k ? `Nessuna postazione per "${esc(k)}".` : "Scrivi il codice o il nome della postazione, oppure scansiona la sua etichetta."}</p>`;
 }
 
 function opzioniPadre() {
