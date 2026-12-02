@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 32, data: "02/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 33, data: "02/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -997,7 +997,7 @@ function renderVuoto(app) {
     <h1>Carica i dati MAINSIM</h1>
     <div class="panel">
       ${S.inAttesa ? `<p class="nota"><b>File modifiche in attesa:</b> ${esc(S.inAttesa.nomeFile || "")} (${S.inAttesa.d.modifiche.length} modifiche${S.inAttesa.d.operatore ? " di " + esc(S.inAttesa.d.operatore) : ""}). Le modifiche contengono solo i cambiamenti, non l'elenco degli asset: importa prima il file dati, poi te le propongo da unire.</p>` : ""}
-      <p>Importa il file <span class="code">dati_censimento_AAAAMMGG.json</span> preparato dall'export ASSET di MAINSIM. I dati restano solo su questo telefono.</p>
+      <p>Importa il file <span class="code">dati_censimento_AAAAMMGG.json</span> preparato dall'export ASSET di MAINSIM, oppure un <span class="code">censimento_completo_….json</span> esportato da un collega (dati e modifiche insieme). I dati restano solo su questo telefono.</p>
       <label><span>Il tuo nome (compare nelle modifiche esportate)</span><input id="h-op" value="${esc(S.conf.operatore || "")}" placeholder="es. M. Di Mario"></label>
       <button class="btn primary block" data-act="importa">Importa file dati</button>
     </div>
@@ -1040,6 +1040,7 @@ function renderHome(app) {
         <button class="btn grow" data-act="mod">Modifiche (${S.mod.length})</button>
         <button class="btn grow" data-act="esporta">Esporta</button>
       </div>
+      <button class="btn small" data-act="esporta-completo">Esporta completo (dati + modifiche) per un altro telefono</button>
       <button class="btn small" data-act="importa">Importa un nuovo file dati</button>
       ${bloccoInstalla()}
     </div>
@@ -1299,7 +1300,11 @@ function renderMod(app) {
       <button class="btn grow" data-act="importa">Unisci da file</button>
       <button class="btn grow" data-act="home">Indietro</button>
     </div>
+    <div class="row">
+      <button class="btn grow" data-act="esporta-completo">Esporta completo (per un altro telefono)</button>
+    </div>
     <p class="muted">Esporta il file e mettilo nella cartella del progetto: da lì si prepara l'import MAINSIM. Dopo l'export le modifiche restano sul telefono finché non le svuoti.<br>
+    "Esporta completo" mette nello stesso file anche i dati MAINSIM: su un telefono vuoto basta importare solo quello e riparte da dove sei tu.<br>
     "Unisci da file" riapre un export (tuo o di un collega) e aggiunge le modifiche che qui mancano.</p>
     <div class="list">${L.map((m) => {
       const det = m.tipo === "sposta" ? `${etichetta(m.ms)} → ${etichetta(m.a)}`
@@ -1317,12 +1322,12 @@ function renderMod(app) {
 }
 
 /* ---------- export / import ---------- */
-async function esporta() {
-  if (!S.mod.length) return toast("Nessuna modifica da esportare", true);
+async function esporta(completo) {
+  if (!S.mod.length && !completo) return toast("Nessuna modifica da esportare", true);
   const d = new Date(), pad = (x) => String(x).padStart(2, "0");
-  const nome = `modifiche_censimento_${(S.conf.operatore || "operatore").replace(/[^\w]+/g, "_")}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  const nome = `${completo ? "censimento_completo" : "modifiche_censimento"}_${(S.conf.operatore || "operatore").replace(/[^\w]+/g, "_")}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.json`;
   const corpo = JSON.stringify({ formato: "censimento-mainsim-modifiche/1", fonte: S.dati.fonte, generato_dati: S.dati.generato,
-    operatore: S.conf.operatore || "", dispositivo: S.conf.dispositivo, esportato: ora(), modifiche: S.mod }, null, 1);
+    operatore: S.conf.operatore || "", dispositivo: S.conf.dispositivo, esportato: ora(), modifiche: S.mod, ...(completo ? { dati: S.dati } : {}) }, null, completo ? 0 : 1);   // il completo senza rientri: è grande (tutti gli asset)
   const file = new File([corpo], nome, { type: "application/json" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nome }); S.conf.esportato = S.mod.length; idb.set("conf", S.conf); return; }
@@ -1336,7 +1341,18 @@ async function esporta() {
 async function importa(file) {
   try {
     const d = JSON.parse(await file.text());
-    if (d && d.formato === "censimento-mainsim-modifiche/1" && Array.isArray(d.modifiche)) return proponiUnione(d, file.name);
+    if (d && d.formato === "censimento-mainsim-modifiche/1" && Array.isArray(d.modifiche)) {
+      const completo = d.dati && d.dati.formato === "censimento-mainsim/1" && Array.isArray(d.dati.nodi);
+      if (completo && !S.dati) {
+        // file completo su un telefono vuoto: dati e modifiche entrano insieme, non c'è niente da unire
+        S.dati = d.dati; S._anomBase = null; await idb.set("dati", d.dati);
+        S.mod = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts).map((m) => ({ ...m, op: m.op || d.operatore || "" })).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+        await idb.set("mod", S.mod); S.conf.esportato = S.mod.length; idb.set("conf", S.conf);
+        S.inAttesa = null; ricostruisci(); aggiornaSync(); S.view = "home"; render();
+        return toast("Caricati " + d.dati.nodi.length + " asset e " + S.mod.length + " modifiche di " + (d.operatore || "collega"));
+      }
+      return proponiUnione(d, file.name);
+    }
     if (d.formato !== "censimento-mainsim/1" || !Array.isArray(d.nodi)) throw new Error("formato");
     if (S.mod.length && S.dati && d.fonte !== S.dati.fonte) toast("Attenzione: hai " + S.mod.length + " modifiche fatte su dati diversi. Esportale prima di continuare.", true);
     S.dati = d; S._anomBase = null; await idb.set("dati", d);
@@ -1436,7 +1452,7 @@ function proponiUnione(d, nomeFile) {
     </div>
     <div class="panel">
       <h2>Oppure: sostituisci</h2>
-      <p class="muted">Usa questo file come elenco pulito, già unito e controllato da un collega: le modifiche di questo telefono diventano esattamente quelle del file (${d.modifiche.length}).</p>
+      <p class="muted">Usa questo file come elenco pulito, già unito e controllato da un collega: le modifiche di questo telefono diventano esattamente quelle del file (${d.modifiche.length})${d.dati && d.dati.nodi ? `, e anche il file dati viene sostituito con quello contenuto nel file (${d.dati.nodi.length} asset)` : ""}.</p>
       ${soloQui.length ? `<p class="pill miss" style="white-space:normal">${soloQui.length} modifiche di questo telefono non sono nel file e verranno perse${dopo ? ` (${dopo} fatte dopo l'export del file: esportale prima e falle unire)` : ""}.</p>` : `<p class="pill ok">Tutte le modifiche di questo telefono sono già nel file.</p>`}
       <button class="btn${soloQui.length ? " danger" : ""}" data-act="sostituisci">Sostituisci con il file</button>
       <div id="sost-conf" hidden></div>
@@ -1468,6 +1484,7 @@ function proponiUnione(d, nomeFile) {
       } else toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
     });
   async function sostituisci() {
+    if (d.dati && d.dati.formato === "censimento-mainsim/1" && Array.isArray(d.dati.nodi)) { S.dati = d.dati; S._anomBase = null; await idb.set("dati", d.dati); }
     S.mod = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts).map((m) => ({ ...m, op: m.op || d.operatore || "" }))
       .sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
     await idb.set("mod", S.mod);
@@ -1817,6 +1834,7 @@ document.addEventListener("click", async (e) => {
     case "mod-post": schedaPostazione(""); break;
     case "mod": S.view = "mod"; render(); break;
     case "esporta": esporta(); break;
+    case "esporta-completo": esporta(true); break;
     case "home": S.view = "home"; S.post = null; S.daAlbero = false; render(); break;
     case "torna-albero": S.view = "albero"; S.post = null; S.daAlbero = false; render(); window.scrollTo(0, S.alberoY || 0); break;
     case "post-ok": await registra({ tipo: "postazione_verificata", post: S.post }); toast("Postazione verificata"); render(); break;
