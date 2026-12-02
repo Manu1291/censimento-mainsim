@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 33, data: "02/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 34, data: "02/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -203,7 +203,8 @@ async function salvaNota(ms, testo) {
   return true;
 }
 async function annulla(id) {
-  S.mod = S.mod.filter((m) => m.id !== id);
+  const ids = new Set(String(id).split(","));
+  S.mod = S.mod.filter((m) => !ids.has(m.id));
   await idb.set("mod", S.mod);
   ricostruisci(); aggiornaSync(); render();
 }
@@ -1038,9 +1039,8 @@ function renderHome(app) {
       <label><span>Operatore</span><input id="h-op" value="${esc(S.conf.operatore || "")}"></label>
       <div class="row">
         <button class="btn grow" data-act="mod">Modifiche (${S.mod.length})</button>
-        <button class="btn grow" data-act="esporta">Esporta</button>
+        <button class="btn grow" data-act="esporta-menu">Esporta…</button>
       </div>
-      <button class="btn small" data-act="esporta-completo">Esporta completo (dati + modifiche) per un altro telefono</button>
       <button class="btn small" data-act="importa">Importa un nuovo file dati</button>
       ${bloccoInstalla()}
     </div>
@@ -1291,22 +1291,59 @@ function renderAlbero(app) {
 }
 
 const NOMI_MOD = { verifica: "Verificato", mancante: "Mancante", sposta: "Spostato", modifica: "Modificato", nuovo_asset: "Nuovo asset", nuova_postazione: "Nuova postazione", postazione_verificata: "Postazione verificata", anomalia_rinviata: "Anomalia rinviata", dismissione: "Dismesso", nota: "Nota", conferma_spostamento: "Spostamento approvato", scarta_spostamento: "Spostamento scartato" };
+// Approvazioni e correzioni dati dello stesso asset diventano una sola voce (con doppia indicazione se ci sono entrambe)
+function listaModifiche() {
+  const gruppi = new Map(), out = [];
+  for (const m of S.mod) {
+    if ((m.tipo === "verifica" || m.tipo === "modifica") && m.ms) {
+      let g = gruppi.get(m.ms);
+      if (!g) { g = { gruppo: true, ms: m.ms, ver: [], mod: [] }; gruppi.set(m.ms, g); out.push(g); }
+      (m.tipo === "verifica" ? g.ver : g.mod).push(m);
+      g.ts = m.ts; g.op = m.op;
+    } else out.push(m);
+  }
+  return out.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+}
+function vocePerAsset(g) {
+  const campi = {};
+  for (const m of g.mod) for (const [k, v] of Object.entries(m.campi || {})) { if (!(k in campi)) campi[k] = { da: m.prima?.[k] || "" }; campi[k].a = v; }
+  const v = g.ver[g.ver.length - 1];
+  const righe = [];
+  if (v) righe.push("Approvato in " + etichetta(v.post));
+  const NOMI = { art: "Codice", t: "Descrizione", s: "Seriale", m: "Modello", pr: "Produttore", st: "Stato", cls: "Classe" };
+  if (g.mod.length) righe.push(Object.entries(campi).map(([k, x]) => `${NOMI[k] || k} "${x.da}" → "${x.a}"`).join(", "));
+  const pulsanti = v && g.mod.length
+    ? `<button class="btn small" data-undo="${esc(g.ver.map((m) => m.id).join(","))}">Annulla approvazione</button><button class="btn small" data-undo="${esc(g.mod.map((m) => m.id).join(","))}">Annulla modifiche</button>`
+    : `<button class="btn small" data-undo="${esc(g.ver.concat(g.mod).map((m) => m.id).join(","))}">Annulla</button>`;
+  return `<div class="item"><span class="t">${esc(etichetta(g.ms))}</span><span class="row">${v ? `<span class="pill ok">✓ Approvato</span>` : ""}${g.mod.length ? `<span class="pill move">Modificato</span>` : ""}</span>
+    <span class="sub">${righe.map(esc).join("<br>")} · ${esc(new Date(g.ts).toLocaleString("it-IT"))}${g.op ? " · " + esc(g.op) : ""}</span><span class="row">${pulsanti}</span></div>`;
+}
+function menuEsporta() {
+  apriSheet(`
+    <h1>Esporta</h1>
+    <div class="list">
+      <button class="item" data-act="solo"><span class="t">Solo modifiche (${S.mod.length})</span><span class="sub">File leggero da mettere nella cartella del progetto per preparare l'import MAINSIM, o da far unire a un collega.</span></button>
+      <button class="item" data-act="completo"><span class="t">Completo: dati + modifiche</span><span class="sub">Per un altro telefono: importando solo questo file riparte da dove sei tu (${S.dati.nodi.length} asset e ${S.mod.length} modifiche, circa ${Math.round(JSON.stringify(S.dati).length / 1024)} KB). Contiene dati aziendali.</span></button>
+    </div>
+    <button class="btn" data-act="chiudi">Annulla</button>`, (act) => {
+      chiudiSheet();
+      if (act === "solo") esporta();
+      else if (act === "completo") esporta(true);
+    });
+}
 function renderMod(app) {
-  const L = [...S.mod].reverse();
+  const L = listaModifiche();
   app.innerHTML = `
     <h1>Modifiche (${S.mod.length})</h1>
     <div class="row">
-      <button class="btn primary grow" data-act="esporta">Esporta file</button>
+      <button class="btn primary grow" data-act="esporta-menu">Esporta…</button>
       <button class="btn grow" data-act="importa">Unisci da file</button>
       <button class="btn grow" data-act="home">Indietro</button>
     </div>
-    <div class="row">
-      <button class="btn grow" data-act="esporta-completo">Esporta completo (per un altro telefono)</button>
-    </div>
-    <p class="muted">Esporta il file e mettilo nella cartella del progetto: da lì si prepara l'import MAINSIM. Dopo l'export le modifiche restano sul telefono finché non le svuoti.<br>
-    "Esporta completo" mette nello stesso file anche i dati MAINSIM: su un telefono vuoto basta importare solo quello e riparte da dove sei tu.<br>
+    <p class="muted">"Esporta" ti fa scegliere tra il file per l'import MAINSIM e il file completo per un altro telefono. Dopo l'export le modifiche restano sul telefono finché non le svuoti.<br>
     "Unisci da file" riapre un export (tuo o di un collega) e aggiunge le modifiche che qui mancano.</p>
     <div class="list">${L.map((m) => {
+      if (m.gruppo) return vocePerAsset(m);
       const det = m.tipo === "sposta" ? `${etichetta(m.ms)} → ${etichetta(m.a)}`
         : m.tipo === "modifica" ? `${etichetta(m.ms)}: ${Object.entries(m.campi).map(([k, v]) => `${k} "${m.prima?.[k] || ""}" → "${v}"`).join(", ")}`
         : m.tipo === "postazione_verificata" ? etichetta(m.post)
@@ -1835,6 +1872,7 @@ document.addEventListener("click", async (e) => {
     case "mod": S.view = "mod"; render(); break;
     case "esporta": esporta(); break;
     case "esporta-completo": esporta(true); break;
+    case "esporta-menu": menuEsporta(); break;
     case "home": S.view = "home"; S.post = null; S.daAlbero = false; render(); break;
     case "torna-albero": S.view = "albero"; S.post = null; S.daAlbero = false; render(); window.scrollTo(0, S.alberoY || 0); break;
     case "post-ok": await registra({ tipo: "postazione_verificata", post: S.post }); toast("Postazione verificata"); render(); break;
