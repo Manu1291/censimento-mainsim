@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 31, data: "02/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 32, data: "02/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -996,6 +996,7 @@ function renderVuoto(app) {
     ${bloccoInstalla() ? `<div class="panel">${bloccoInstalla()}</div>` : ""}
     <h1>Carica i dati MAINSIM</h1>
     <div class="panel">
+      ${S.inAttesa ? `<p class="nota"><b>File modifiche in attesa:</b> ${esc(S.inAttesa.nomeFile || "")} (${S.inAttesa.d.modifiche.length} modifiche${S.inAttesa.d.operatore ? " di " + esc(S.inAttesa.d.operatore) : ""}). Le modifiche contengono solo i cambiamenti, non l'elenco degli asset: importa prima il file dati, poi te le propongo da unire.</p>` : ""}
       <p>Importa il file <span class="code">dati_censimento_AAAAMMGG.json</span> preparato dall'export ASSET di MAINSIM. I dati restano solo su questo telefono.</p>
       <label><span>Il tuo nome (compare nelle modifiche esportate)</span><input id="h-op" value="${esc(S.conf.operatore || "")}" placeholder="es. M. Di Mario"></label>
       <button class="btn primary block" data-act="importa">Importa file dati</button>
@@ -1340,6 +1341,7 @@ async function importa(file) {
     if (S.mod.length && S.dati && d.fonte !== S.dati.fonte) toast("Attenzione: hai " + S.mod.length + " modifiche fatte su dati diversi. Esportale prima di continuare.", true);
     S.dati = d; S._anomBase = null; await idb.set("dati", d);
     ricostruisci(); S.view = "home"; render(); toast("Caricati " + d.nodi.length + " asset");
+    if (S.inAttesa) { const x = S.inAttesa; S.inAttesa = null; proponiUnione(x.d, x.nomeFile); }
   } catch (_) { toast("File non valido: serve il dati_censimento_*.json creato da crea_dati.py o un file modifiche_censimento_*.json esportato dall'app", true); }
 }
 
@@ -1382,7 +1384,12 @@ function esitiConflitti(conflitti, nuove, unione, sospesi) {
     <div class="list">${righe.join("")}</div>`;
 }
 function proponiUnione(d, nomeFile) {
-  if (!S.dati) return toast("Prima importa il file dati, poi unisci le modifiche", true);
+  if (!S.dati) {
+    // telefono ancora vuoto: il file modifiche resta in attesa e si unisce appena caricato il file dati
+    S.inAttesa = { d, nomeFile };
+    render(); toast("File modifiche tenuto da parte: ora importa il file dati, poi lo unisco");
+    return;
+  }
   const { nuove, gia, conflitti } = analizzaUnione(d);
   const fonteDiversa = d.fonte && S.dati.fonte && d.fonte !== S.dati.fonte;
   const ignoti = nuove.filter((m) => m.ms && !String(m.ms).startsWith("N-") && !S.nodi.has(m.ms)).length;
