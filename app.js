@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 34, data: "02/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 35, data: "02/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1273,7 +1273,7 @@ function renderAlbero(app) {
       ${!n.nuovo && spostati.has(ms) ? `<span class="pill move">Spostato</span>` : ""}
       ${isPost(n) && S.postOk.has(ms) ? `<span class="pill ok">✓</span>` : ""}
     </div>`);
-    if (aperto || (F && haFigli)) for (const c of figliOrdinati(ms)) riga(c, liv + 1);
+    if (aperto) for (const c of figliOrdinati(ms)) riga(c, liv + 1);   // anche col filtro attivo i rami si aprono/chiudono a mano
   };
   for (const r of radiciAlbero().sort((a, b) => ((S.nodi.get(b).cls === "Sede") - (S.nodi.get(a).cls === "Sede")) || String(S.nodi.get(a).t).localeCompare(String(S.nodi.get(b).t), "it"))) riga(r, 0);
   app.innerHTML = `
@@ -1816,7 +1816,6 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.anomApri) return apriAnomalia(t.dataset.anomApri);
   if (t.dataset.albero) {
     const ms = t.dataset.albero, y = t.getBoundingClientRect().top;
-    if (S.alberoFiltro) { apriRamiFiltro(S.alberoFiltro); S.alberoFiltro = ""; }
     S.alberoAperti.has(ms) ? S.alberoAperti.delete(ms) : S.alberoAperti.add(ms);
     render();
     // tiene la riga toccata allo stesso punto dello schermo
@@ -1862,8 +1861,8 @@ document.addEventListener("click", async (e) => {
       S.alberoFiltro = S.alberoFiltro === f ? "" : f; if (S.alberoFiltro) apriRamiFiltro(f); render(); break;
     }
     // un solo pulsante: "Chiudi tutto" lascia solo le sedi chiuse, "Apri tutto" apre ogni ramo fino all'ultimo PN
-    case "albero-chiudi": S.alberoFiltro = ""; S.alberoAperti = new Set(); render(); break;
-    case "albero-apri": S.alberoFiltro = ""; S.alberoAperti = new Set([...S.figli.keys()].filter((k) => S.nodi.has(k))); render(); break;
+    case "albero-chiudi": S.alberoAperti = new Set(); render(); break;
+    case "albero-apri": S.alberoAperti = new Set([...S.figli.keys()].filter((k) => S.nodi.has(k))); render(); break;
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
