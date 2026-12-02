@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 35, data: "02/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 36, data: "02/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1391,10 +1391,29 @@ async function importa(file) {
       return proponiUnione(d, file.name);
     }
     if (d.formato !== "censimento-mainsim/1" || !Array.isArray(d.nodi)) throw new Error("formato");
-    if (S.mod.length && S.dati && d.fonte !== S.dati.fonte) toast("Attenzione: hai " + S.mod.length + " modifiche fatte su dati diversi. Esportale prima di continuare.", true);
-    S.dati = d; S._anomBase = null; await idb.set("dati", d);
-    ricostruisci(); S.view = "home"; render(); toast("Caricati " + d.nodi.length + " asset");
-    if (S.inAttesa) { const x = S.inAttesa; S.inAttesa = null; proponiUnione(x.d, x.nomeFile); }
+    const carica = async (svuota) => {
+      if (svuota) { S.mod = []; await idb.set("mod", S.mod); S.conf.esportato = 0; idb.set("conf", S.conf); }
+      S.dati = d; S._anomBase = null; await idb.set("dati", d);
+      ricostruisci(); aggiornaSync(); S.view = "home"; render();
+      toast("Caricati " + d.nodi.length + " asset" + (svuota ? ", modifiche svuotate" : S.mod.length ? ", tenute " + S.mod.length + " modifiche" : ""));
+      if (S.inAttesa) { const x = S.inAttesa; S.inAttesa = null; proponiUnione(x.d, x.nomeFile); }
+    };
+    // Nuovo file dati con modifiche sul telefono: di solito le modifiche sono già state importate in MAINSIM
+    // e il file viene dal nuovo export. Tenerle le farebbe rigiocare: i nuovi asset comparirebbero doppi.
+    if (S.mod.length && S.dati) {
+      const tutte = S.conf.esportato === S.mod.length;
+      apriSheet(`<h1>Nuovo file dati</h1>
+        <p>Sul telefono ci sono <b>${S.mod.length} modifiche</b>. Se le hai già importate in MAINSIM e questo file viene dal nuovo export, svuotale: altrimenti vengono riapplicate e i nuovi asset compaiono doppi.</p>
+        ${tutte ? "" : `<p class="anom-box"><b>Non hai esportato tutte le modifiche.</b> Se svuoti, quelle non esportate vanno perse: annulla ed esportale prima.</p>`}
+        <div class="actions"><button class="btn danger" data-act="si">Svuota e carica</button><button class="btn" data-act="tieni">Tieni le modifiche</button><button class="btn" data-act="no">Annulla</button></div>`, async (a) => {
+        chiudiSheet();
+        if (a === "si") await carica(true);
+        else if (a === "tieni") await carica(false);
+        else render();
+      });
+      return;
+    }
+    await carica(false);
   } catch (_) { toast("File non valido: serve il dati_censimento_*.json creato da crea_dati.py o un file modifiche_censimento_*.json esportato dall'app", true); }
 }
 
