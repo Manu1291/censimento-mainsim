@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 39, data: "03/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 40, data: "03/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -118,12 +118,23 @@ function fotografaBase() {
   };
   for (const [ms, p] of ver.concat(manc)) { tieni(ms); tieni(p); }
   for (const p of postOk) tieni(p);
+  // controlli su nuovi non ancora ricollegati (nascosti perché il nodo non c'è): si conservano
+  const B = S.base || {}, fantasma = (ms) => !S.nodi.has(ms) && !!nuovi[ms];
+  for (const [k, L] of [["ver", ver], ["manc", manc]]) for (const x of B[k] || []) if (fantasma(x[0]) && !L.some((y) => y[0] === x[0])) L.push(x);
+  for (const p of B.postOk || []) if (fantasma(p) && !postOk.includes(p)) postOk.push(p);
   return { ver, manc, postOk, rinv, nuovi };
 }
 function rimappaBase(dati) {
   const B = S.base; if (!B || !Object.keys(B.nuovi || {}).length) return 0;
   const N = (x) => String(x || "").trim().toUpperCase().replace(/\s+/g, " ");
   const map = new Map(), usati = new Set();
+  // 1. corrispondenza esatta scritta da crea_dati.py (codici assegnati da MAINSIM alle righe INSERIRE)
+  const presenti = new Set(dati.nodi.map((n) => n.ms));
+  for (const ms of Object.keys(B.nuovi)) {
+    const t = dati.mappa?.[ms];
+    if (t && presenti.has(t) && !usati.has(t)) { map.set(ms, t); usati.add(t); }
+  }
+  // 2. per gli altri: codice ART, oppure padre + descrizione + seriale
   for (let giro = 0, fatto = true; fatto && giro < 10; giro++) {
     fatto = false;
     const gruppi = new Map();   // chiave -> ms nuovi ancora da collegare
@@ -142,12 +153,14 @@ function rimappaBase(dati) {
       lista.forEach((ms, i) => { map.set(ms, cand[i].ms); usati.add(cand[i].ms); fatto = true; });
     }
   }
-  const m = (x) => String(x).startsWith("N-") ? map.get(x) : x;
-  const ok = (...xs) => xs.every((x) => x !== undefined);
-  B.ver = B.ver.map(([a, p]) => [m(a), m(p)]).filter((x) => ok(...x));
-  B.manc = B.manc.map(([a, p]) => [m(a), m(p)]).filter((x) => ok(...x));
-  B.postOk = B.postOk.map(m).filter((x) => x !== undefined);
-  B.nuovi = {};   // collegati o non più ritrovabili: i nuovi senza riscontro nel file dati si perdono
+  // i nuovi non ritrovati restano col codice provvisorio: un file dati successivo (con la mappa) può ancora ricollegarli
+  const m = (x) => map.get(x) ?? x;
+  B.ver = B.ver.map(([a, p]) => [m(a), m(p)]);
+  B.manc = B.manc.map(([a, p]) => [m(a), m(p)]);
+  B.postOk = B.postOk.map(m);
+  const resto = {};
+  for (const [ms, d] of Object.entries(B.nuovi)) if (!map.has(ms)) resto[ms] = { ...d, prt: m(d.prt) };
+  B.nuovi = resto;
   idb.set("base", B);
   return map.size;
 }
@@ -223,6 +236,10 @@ function ricostruisci() {
         break;
     }
   }
+  // controlli di nodi che non ci sono (nuovi non ancora ricollegati): restano in S.base ma non si contano
+  for (const ms of [...S.verificati.keys()]) if (!S.nodi.has(ms)) S.verificati.delete(ms);
+  for (const ms of [...S.mancanti.keys()]) if (!S.nodi.has(ms)) S.mancanti.delete(ms);
+  for (const p of [...S.postOk]) if (!S.nodi.has(p)) S.postOk.delete(p);
   S.figli = new Map(); S.perArt = new Map(); S.perSer = new Map();
   const add = (map, k, v) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
   for (const n of S.nodi.values()) {
