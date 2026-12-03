@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 37, data: "03/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 38, data: "03/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -150,6 +150,26 @@ function rimappaBase(dati) {
   B.nuovi = {};   // collegati o non più ritrovabili: i nuovi senza riscontro nel file dati si perdono
   idb.set("base", B);
   return map.size;
+}
+// Aggiunge i controlli acquisiti di un file (export di un collega) a quelli di questo telefono.
+// Un asset già approvato o segnato mancante qui non viene toccato. Con applica=false conta soltanto.
+function unisciBase(fb, applica) {
+  if (!fb) return 0;
+  const B = S.base || { ver: [], manc: [], postOk: [], rinv: [], nuovi: {} };
+  const visti = new Set([...(B.ver || []), ...(B.manc || [])].map(([ms]) => ms));
+  const po = new Set(B.postOk || []), ri = new Set(B.rinv || []);
+  const add = { ver: [], manc: [], postOk: [], rinv: [] };
+  for (const k of ["ver", "manc"]) for (const [ms, p] of fb[k] || []) if (!visti.has(ms)) { visti.add(ms); add[k].push([ms, p]); }
+  for (const p of fb.postOk || []) if (!po.has(p)) { po.add(p); add.postOk.push(p); }
+  for (const k of fb.rinv || []) if (!ri.has(k)) { ri.add(k); add.rinv.push(k); }
+  const n = add.ver.length + add.manc.length + add.postOk.length + add.rinv.length;
+  if (applica && n) {
+    S.base = { ver: (B.ver || []).concat(add.ver), manc: (B.manc || []).concat(add.manc), postOk: (B.postOk || []).concat(add.postOk),
+      rinv: (B.rinv || []).concat(add.rinv), nuovi: { ...(fb.nuovi || {}), ...(B.nuovi || {}) } };
+    idb.set("base", S.base);
+    if (S.dati && Object.keys(S.base.nuovi).some((ms) => !S.nodi.has(ms))) rimappaBase(S.dati);
+  }
+  return n;
 }
 async function svuotaModifiche() {
   S.base = fotografaBase(); await idb.set("base", S.base);
@@ -1381,7 +1401,7 @@ function menuEsporta() {
   apriSheet(`
     <h1>Esporta</h1>
     <div class="list">
-      <button class="item" data-act="solo"><span class="t">Solo modifiche (${S.mod.length})</span><span class="sub">File leggero da mettere nella cartella del progetto per preparare l'import MAINSIM, o da far unire a un collega.</span></button>
+      <button class="item" data-act="solo"><span class="t">Solo modifiche (${S.mod.length})</span><span class="sub">File leggero da mettere nella cartella del progetto per preparare l'import MAINSIM, o da far unire a un collega. Contiene anche gli asset e le postazioni già controllati.</span></button>
       <button class="item" data-act="completo"><span class="t">Completo: dati + modifiche</span><span class="sub">Per un altro telefono: importando solo questo file riparte da dove sei tu (${S.dati.nodi.length} asset e ${S.mod.length} modifiche, circa ${Math.round(JSON.stringify(S.dati).length / 1024)} KB). Contiene dati aziendali.</span></button>
     </div>
     <button class="btn" data-act="chiudi">Annulla</button>`, (act) => {
@@ -1419,11 +1439,12 @@ function renderMod(app) {
 
 /* ---------- export / import ---------- */
 async function esporta(completo) {
-  if (!S.mod.length && !completo) return toast("Nessuna modifica da esportare", true);
+  const nb = S.base ? (S.base.ver || []).length + (S.base.manc || []).length + (S.base.postOk || []).length : 0;
+  if (!S.mod.length && !nb && !completo) return toast("Nessuna modifica da esportare", true);
   const d = new Date(), pad = (x) => String(x).padStart(2, "0");
   const nome = `${completo ? "censimento_completo" : "modifiche_censimento"}_${(S.conf.operatore || "operatore").replace(/[^\w]+/g, "_")}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.json`;
   const corpo = JSON.stringify({ formato: "censimento-mainsim-modifiche/1", fonte: S.dati.fonte, generato_dati: S.dati.generato,
-    operatore: S.conf.operatore || "", dispositivo: S.conf.dispositivo, esportato: ora(), modifiche: S.mod, ...(completo ? { dati: S.dati, base: S.base || null } : {}) }, null, completo ? 0 : 1);   // il completo senza rientri: è grande (tutti gli asset)
+    operatore: S.conf.operatore || "", dispositivo: S.conf.dispositivo, esportato: ora(), modifiche: S.mod, base: S.base || null, ...(completo ? { dati: S.dati } : {}) }, null, completo ? 0 : 1);   // il completo senza rientri: è grande (tutti gli asset)
   const file = new File([corpo], nome, { type: "application/json" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nome }); S.conf.esportato = S.mod.length; idb.set("conf", S.conf); return; }
@@ -1524,6 +1545,7 @@ function proponiUnione(d, nomeFile) {
     return;
   }
   const { nuove, gia, conflitti } = analizzaUnione(d);
+  const nBase = unisciBase(d.base, false);   // controlli già acquisiti nel file che qui mancano
   const fonteDiversa = d.fonte && S.dati.fonte && d.fonte !== S.dati.fonte;
   const ignoti = nuove.filter((m) => m.ms && !String(m.ms).startsWith("N-") && !S.nodi.has(m.ms)).length;
   const quando = d.esportato ? new Date(d.esportato).toLocaleString("it-IT") : "—";
@@ -1547,16 +1569,17 @@ function proponiUnione(d, nomeFile) {
           <span class="sub">${esc(prima.op || "?")} ${esc(hm(prima.ts))} → ${esc(nomeUnione(prima.a, nuove))}<br>${esc(e.op || "?")} ${esc(hm(e.ts))} → da assegnare${e.nota ? " · " + esc(e.nota) : ""}</span>
           <span class="row"><button class="btn small${sc === "no" ? " primary" : ""}" data-act="dec-no:${esc(e.id)}">Resta in ${esc(post?.art || "postazione")}</button><button class="btn small${sc === "ok" ? " primary" : ""}" data-act="dec-ok:${esc(e.id)}">Da assegnare</button></span></div>`;
       }).join("")}</div>`;
-  const etichettaUnisci = () => daDec.length && scelte.size < daDec.length ? `Decidi prima ${daDec.length - scelte.size} spostamenti` : `Unisci ${nuove.length} modifiche${daDec.length ? " e " + daDec.length + " decisioni" : ""}`;
+  const etichettaUnisci = () => daDec.length && scelte.size < daDec.length ? `Decidi prima ${daDec.length - scelte.size} spostamenti` : `Unisci ${nuove.length} modifiche${nBase ? " e " + nBase + " controlli" : ""}${daDec.length ? " e " + daDec.length + " decisioni" : ""}`;
   const aggiornaDecisioni = () => {
     $("#dec-box").innerHTML = pannelloDecisioni();
-    const b = $('#sheet [data-act="unisci"]'); b.textContent = etichettaUnisci(); b.disabled = !nuove.length || scelte.size < daDec.length;
+    const b = $('#sheet [data-act="unisci"]'); b.textContent = etichettaUnisci(); b.disabled = !(nuove.length || nBase) || scelte.size < daDec.length;
   };
   apriSheet(`
     <h1>Unisci modifiche</h1>
     <p class="muted">${esc(nomeFile || "")}<br>Operatore <b>${esc(d.operatore || "—")}</b> · esportato il ${esc(quando)}</p>
     <div class="panel">
       <p><b>${nuove.length}</b> modifiche nuove da aggiungere · ${gia} già presenti su questo telefono (ignorate)</p>
+      ${nBase ? `<p><b>${nBase}</b> controlli già acquisiti (asset approvati o mancanti, postazioni verificate, anomalie rinviate) da aggiungere</p>` : ""}
       ${conflitti.length ? `<p class="pill move" style="white-space:normal">${conflitti.length} asset cambiati sia qui sia nel file: ecco cosa succede a ciascuno</p>
         ${esitiConflitti(conflitti, nuove, unione, sospesi)}` : ""}
       ${fonteDiversa ? `<p class="pill miss" style="white-space:normal">Il file è stato fatto su un altro export MAINSIM (${esc(d.fonte)}; qui: ${esc(S.dati.fonte)}). Alcuni codici potrebbero non corrispondere.</p>` : ""}
@@ -1564,7 +1587,7 @@ function proponiUnione(d, nomeFile) {
     </div>
     ${daDec.length ? `<div class="panel conferma" id="dec-box">${pannelloDecisioni()}</div>` : ""}
     <div class="actions">
-      <button class="btn primary" data-act="unisci"${nuove.length && !daDec.length ? "" : " disabled"}>${etichettaUnisci()}</button>
+      <button class="btn primary" data-act="unisci"${(nuove.length || nBase) && !daDec.length ? "" : " disabled"}>${etichettaUnisci()}</button>
       <button class="btn" data-act="chiudi">Annulla</button>
     </div>
     <div class="panel">
@@ -1592,16 +1615,18 @@ function proponiUnione(d, nomeFile) {
       if (act !== "unisci" || scelte.size < daDec.length) return;
       const decisioni = daDec.map(({ e }) => ({ id: uid(), ts: ora(), op: S.conf.operatore || "", tipo: scelte.get(e.id) === "ok" ? "conferma_spostamento" : "scarta_spostamento", rif: e.id, ms: e.ms }));
       S.mod = S.mod.concat(nuove, decisioni).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+      unisciBase(d.base, true);
       await idb.set("mod", S.mod);
       ricostruisci(); aggiornaSync();
       chiudiSheet(); S.view = "home"; S.post = null; render();
       if ((S.sospesi || []).length) {
         toast("Unite " + nuove.length + " modifiche · restano " + S.sospesi.length + " spostamenti da decidere qui sotto");
         const box = $("#sospesi"); if (box) box.scrollIntoView({ block: "start" });
-      } else toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
+      } else toast("Unite " + nuove.length + " modifiche" + (nBase ? " e " + nBase + " controlli" : "") + " di " + (d.operatore || "file"));
     });
   async function sostituisci() {
-    if (d.dati && d.dati.formato === "censimento-mainsim/1" && Array.isArray(d.dati.nodi)) { S.dati = d.dati; S._anomBase = null; await idb.set("dati", d.dati); S.base = d.base || null; await idb.set("base", S.base); }
+    if (d.dati && d.dati.formato === "censimento-mainsim/1" && Array.isArray(d.dati.nodi)) { S.dati = d.dati; S._anomBase = null; await idb.set("dati", d.dati); }
+    if ("base" in d) { S.base = d.base || null; await idb.set("base", S.base); }   // i file senza il campo (versioni vecchie) non toccano i controlli
     S.mod = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts).map((m) => ({ ...m, op: m.op || d.operatore || "" }))
       .sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
     await idb.set("mod", S.mod);
