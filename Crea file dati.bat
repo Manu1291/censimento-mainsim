@@ -2,8 +2,8 @@
 rem Crea il file dati per l'app Censimento.
 rem Doppio clic: si apre la finestra per scegliere l'export ASSET di MAINSIM (parte dalla cartella EXPORT).
 rem Oppure trascina un export .xlsx sopra questo file per usare quello.
-rem Poi chiede la cartella dove salvare il file dati e, se serve, il file IMPORT gia' caricato in MAINSIM
-rem (per non perdere le verifiche delle postazioni e degli asset creati nell'app).
+rem Poi chiede la cartella dove salvare il file dati e cerca da solo i file IMPORT del censimento gia' caricati
+rem in MAINSIM (per non perdere le verifiche delle postazioni e degli asset creati nell'app).
 chcp 65001 >nul
 set "PY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
 if not exist "%PY%" set "PY=python"

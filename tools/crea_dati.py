@@ -5,15 +5,17 @@ Uso:
 
 Senza argomenti si aprono le finestre per scegliere:
   1. l'export ASSET di MAINSIM (parte da MAINSIM\\File Data Manager\\EXPORT);
-  2. la cartella dove salvare il file dati (propone l'ultima usata);
-  3. facoltativo: il file IMPORT del censimento già caricato in MAINSIM.
+  2. la cartella dove salvare il file dati (propone l'ultima usata).
 
-Il punto 3 serve a non perdere le verifiche fatte sulle postazioni e sugli asset creati nell'app.
-Nell'app hanno un codice provvisorio (N-...); MAINSIM, all'import, assegna i codici _ms_code veri
-in sequenza, nello stesso ordine delle righe INSERIRE. Dal file IMPORT (righe INSERIRE e codice
-massimo dell'export di partenza) e dal "MODIFICHE UNITE ....json" che sta accanto si ricava la
-corrispondenza codice provvisorio -> codice MAINSIM, scritta nel file dati come "mappa".
-L'app la usa per ricollegare le verifiche, anche se in MAINSIM la descrizione è stata cambiata.
+Poi, senza domande, cerca i file IMPORT del censimento già caricati in MAINSIM, per non perdere le
+verifiche fatte sulle postazioni e sugli asset creati nell'app. Nell'app hanno un codice provvisorio
+(N-...); MAINSIM, all'import, assegna i codici _ms_code veri in sequenza, nello stesso ordine delle
+righe INSERIRE. Il tool esamina gli *.xlsx con "import" nel nome in "Piani gestione macchine critiche"
+e nel suo #OLD: scarta quelli senza righe INSERIRE e quelli che non corrispondono ai codici nuovi
+dell'export (padre di ogni riga), e per i buoni usa il "MODIFICHE UNITE ....json" da cui sono nati.
+La corrispondenza codice provvisorio -> codice MAINSIM va nel file dati come "mappa"; l'app la usa
+per ricollegare le verifiche, anche se in MAINSIM la descrizione è stata cambiata.
+--import forza un solo file IMPORT, --no-import salta la ricerca.
 
 Le colonne vengono trovate per intestazione (riga 1), mai per posizione.
 Il file prodotto contiene dati aziendali: si importa sul telefono e NON va pubblicato
@@ -105,12 +107,6 @@ def scegli_cartella():
     return p or CARTELLA_DATI
 
 
-def chiedi(titolo, domanda):
-    from tkinter import messagebox
-    root = _tk()
-    r = messagebox.askyesno(titolo, domanda, parent=root)
-    root.destroy()
-    return r
 
 
 def leggi_asset(percorso):
@@ -123,89 +119,164 @@ def leggi_asset(percorso):
 
 # ---------- corrispondenza codici provvisori dell'app -> codici MAINSIM ----------
 
-def trova_unione(f_import):
-    """Il MODIFICHE UNITE ....json prodotto insieme al file IMPORT (stessa cartella)."""
-    cart = os.path.dirname(os.path.abspath(f_import))
-    stem = os.path.splitext(os.path.basename(f_import))[0]
-    cand = glob.glob(os.path.join(cart, "MODIFICHE UNITE*.json"))
-    for c in cand:   # stesso suffisso: "IMPORT_26_12_02.xlsx" <-> "MODIFICHE UNITE IMPORT_26_12_02.json"
-        if stem.lower() in os.path.basename(c).lower():
-            return c
-    if len(cand) == 1:
-        return cand[0]
-    if cand:   # il più vicino nel tempo al file IMPORT
-        t = os.path.getmtime(f_import)
-        return min(cand, key=lambda c: abs(os.path.getmtime(c) - t))
-    return None
+def cartelle_import():
+    """Dove cercare i file IMPORT del censimento: la cartella di lavoro e il suo archivio #OLD."""
+    c = [CARTELLA_IMPORT, os.path.join(CARTELLA_IMPORT, "#OLD")]
+    ultima = leggi_conf().get("cartella_import")
+    if ultima and os.path.abspath(ultima) not in map(os.path.abspath, c):
+        c.append(ultima)
+    return [x for x in c if os.path.isdir(x)]
 
 
-def tpl_da_unione(unione):
+def stato_finale(unione):
+    """Codice provvisorio N-... -> {t, prt} dopo le modifiche e gli spostamenti registrati nel file unito."""
+    st = {}
+    for m in unione.get("modifiche", []):
+        t = m.get("tipo")
+        if t in ("nuova_postazione", "nuovo_asset"):
+            st[m["ms"]] = {"tipo": t, **(m.get("dati") or {})}
+        elif m.get("ms") in st:
+            if t == "modifica":
+                st[m["ms"]].update(m.get("campi") or {})
+            elif t in ("sposta", "dismissione") and m.get("a"):
+                st[m["ms"]]["prt"] = m["a"]
+    return st
+
+
+def tpl_da_unione(unione, st):
     """Codice CENSnnn -> codice provvisorio N-..., con la stessa regola di unisci_modifiche.py:
     prima le nuove postazioni, poi i nuovi asset, ciascuno nell'ordine di creazione."""
     if unione.get("nuovi_tpl"):   # scritto da unisci_modifiche.py dal 2026-12-03
         return {cens: n for n, cens in unione["nuovi_tpl"].items()}
-    nuovi = collections.OrderedDict()
-    for m in unione.get("modifiche", []):
-        if m.get("tipo") in ("nuova_postazione", "nuovo_asset"):
-            nuovi[m["ms"]] = {"tipo": m["tipo"], **(m.get("dati") or {})}
-    ordine = [k for k, v in nuovi.items() if v["tipo"] == "nuova_postazione"] + [k for k, v in nuovi.items() if v["tipo"] == "nuovo_asset"]
+    ordine = [k for k, v in st.items() if v["tipo"] == "nuova_postazione"] + [k for k, v in st.items() if v["tipo"] == "nuovo_asset"]
     return {f"CENS{i:03d}": ms for i, ms in enumerate(ordine, start=1)}
 
 
-def calcola_mappa(f_import, nodi_export):
-    """Restituisce ({N-...: ms MAINSIM}, messaggi). Mappa vuota se i controlli non tornano."""
-    msg = []
-    f_unione = trova_unione(f_import)
-    if not f_unione:
-        return {}, [f"Non trovo il file 'MODIFICHE UNITE ....json' accanto a {os.path.basename(f_import)}: verifiche dei nuovi asset non ricollegate."]
-    msg.append(f"Modifiche unite: {os.path.basename(f_unione)}")
-    tpl = tpl_da_unione(json.load(open(f_unione, encoding="utf-8")))
+def carica_unioni(cartelle):
+    out = []
+    for c in cartelle:
+        for f in glob.glob(os.path.join(c, "MODIFICHE UNITE*.json")):
+            try:
+                u = json.load(open(f, encoding="utf-8"))
+            except Exception:
+                continue
+            if u.get("formato") != "censimento-mainsim-unione/1":
+                continue
+            st = stato_finale(u)
+            out.append({"file": f, "tpl": tpl_da_unione(u, st), "st": st})
+    return out
 
-    intest, righe = leggi_asset(f_import)
-    for h in ("_action", "_ms_code", "_ms_prt_code", "_tpl_code", "_tpl_prt_code"):
-        if h not in intest:
-            return {}, msg + [f"Il file IMPORT non ha la colonna '{h}'."]
-    base = {codice(r["_ms_code"]) for r in righe} - {""}
+
+def leggi_import(f):
+    """Righe INSERIRE e codici dell'export di partenza; None se il file non è un IMPORT del censimento."""
+    try:
+        if "ASSET" not in openpyxl.load_workbook(f, read_only=True).sheetnames:
+            return None
+        intest, righe = leggi_asset(f)
+    except Exception:
+        return None
+    if any(h not in intest for h in ("_action", "_ms_code", "_ms_prt_code", "_tpl_code", "_tpl_prt_code")):
+        return None
     ins = [r for r in righe if testo(r["_action"]).upper() == "INSERIRE" and testo(r["_tpl_code"])]
+    base = {codice(r["_ms_code"]) for r in righe} - {""}
     if not ins or not base:
-        return {}, msg + ["Nel file IMPORT non ci sono righe INSERIRE: niente da ricollegare."]
-    massimo = max(int(x) for x in base)
+        return None
+    return {"file": f, "ins": ins, "base": base, "massimo": max(int(x) for x in base)}
 
+
+def scegli_unione(imp, unioni):
+    """Il file di modifiche unite da cui è nato l'IMPORT: stesso numero di righe nuove, e per ogni riga
+    CENSnnn la stessa descrizione o lo stesso padre del nodo provvisorio corrispondente."""
+    meglio, punti_max = None, 0
+    for u in unioni:
+        tpl = u["tpl"]
+        if len(tpl) != len(imp["ins"]):
+            continue
+        inv = {v: k for k, v in tpl.items()}   # N-... -> CENS
+        punti = 0
+        for r in imp["ins"]:
+            d = u["st"].get(tpl.get(testo(r["_tpl_code"])), {})
+            prt = d.get("prt", "")
+            prt = inv.get(prt, prt)   # padre nuovo -> il suo CENS
+            if testo(r.get("Descrizione breve")).upper() == testo(d.get("t")).upper() or prt in (codice(r["_ms_prt_code"]), testo(r["_tpl_prt_code"])):
+                punti += 1
+        if punti > punti_max:
+            meglio, punti_max = u, punti
+    if meglio and punti_max >= 0.8 * len(imp["ins"]):
+        return meglio
+    return None
+
+
+def mappa_da_import(imp, u, nodi_export):
+    """({N-...: ms MAINSIM}, esito, dettagli). Mappa vuota se i controlli non tornano."""
+    ins = imp["ins"]
     # MAINSIM numera le righe nuove in sequenza, nell'ordine in cui stanno nel file IMPORT
-    nuovi_ms = sorted((n for n in nodi_export if n["ms"] not in base and int(n["ms"]) > massimo), key=lambda n: int(n["ms"]))
+    nuovi_ms = sorted((n for n in nodi_export if n["ms"] not in imp["base"] and int(n["ms"]) > imp["massimo"]), key=lambda n: int(n["ms"]))
     if len(nuovi_ms) < len(ins):
-        return {}, msg + [f"L'export ha {len(nuovi_ms)} codici nuovi ma l'IMPORT ha {len(ins)} righe INSERIRE: "
-                          "l'import non risulta caricato in MAINSIM (o l'export è precedente). Verifiche dei nuovi non ricollegate."]
+        return {}, f"non ancora caricato in MAINSIM ({len(ins)} righe INSERIRE, nell'export solo {len(nuovi_ms)} codici nuovi)", []
     cens_ms = {testo(r["_tpl_code"]): n["ms"] for r, n in zip(ins, nuovi_ms)}
-
-    # controllo: il padre in MAINSIM deve essere quello scritto nella riga INSERIRE
     ok, diversi = 0, []
     for r, n in zip(ins, nuovi_ms):
         atteso = codice(r["_ms_prt_code"]) or cens_ms.get(testo(r["_tpl_prt_code"]), "")
         if n.get("prt", "") == atteso:
             ok += 1
         else:
-            diversi.append(f"  {testo(r['_tpl_code'])} '{testo(r.get('Descrizione breve'))}' -> {n['ms']} '{n.get('t', '')}': padre {n.get('prt', '-')} invece di {atteso or '-'}")
+            diversi.append(f"    {testo(r['_tpl_code'])} '{testo(r.get('Descrizione breve'))}' -> {n['ms']} '{n.get('t', '')}': padre {n.get('prt', '-')} invece di {atteso or '-'}")
     if ok < 0.8 * len(ins):
-        return {}, msg + [f"Solo {ok} righe nuove su {len(ins)} hanno il padre atteso: corrispondenza incerta, verifiche dei nuovi NON ricollegate."] + diversi
-    mappa = {tpl[c]: ms for c, ms in cens_ms.items() if c in tpl}
-    msg.append(f"Nuovi asset/postazioni ricollegati: {len(mappa)} su {len(ins)} righe INSERIRE (codici {nuovi_ms[0]['ms']}–{nuovi_ms[len(ins) - 1]['ms']}).")
+        return {}, f"non corrisponde ai codici dell'export (padre atteso solo per {ok} righe su {len(ins)})", []
+    if u is None:
+        return {}, f"corrisponde all'export ma non trovo il suo 'MODIFICHE UNITE ....json'", []
+    mappa = {u["tpl"][c]: ms for c, ms in cens_ms.items() if c in u["tpl"]}
+    esito = f"{len(mappa)} nuovi ricollegati (codici {nuovi_ms[0]['ms']}–{nuovi_ms[len(ins) - 1]['ms']}, modifiche unite: {os.path.basename(u['file'])})"
     if diversi:
-        msg.append(f"{len(diversi)} con padre diverso da quello dell'IMPORT (spostati dopo in MAINSIM?), collegati lo stesso:")
-        msg += diversi
-    senza = [c for c in cens_ms if c not in tpl]
-    if senza:
-        msg.append(f"{len(senza)} righe INSERIRE non hanno un codice provvisorio nelle modifiche unite (aggiunte a mano?): {', '.join(senza)}")
-    return mappa, msg
+        diversi.insert(0, f"    {len(diversi)} con padre diverso dall'IMPORT (spostati dopo in MAINSIM?), collegati lo stesso:")
+    return mappa, esito, diversi
+
+
+def cerca_mappa(nodi_export, forzato=None):
+    """Esamina i file IMPORT (o solo quello indicato) e unisce le corrispondenze di tutti quelli già caricati."""
+    cartelle = cartelle_import()
+    if forzato:
+        files = [forzato]
+        cartelle = [os.path.dirname(os.path.abspath(forzato))] + cartelle
+    else:
+        files = sorted({os.path.abspath(f) for c in cartelle for f in glob.glob(os.path.join(c, "*.xlsx"))
+                        if "import" in os.path.basename(f).lower() and not os.path.basename(f).startswith("~$")})
+    unioni = carica_unioni(cartelle)
+    print(f"\nRicerca dei file IMPORT del censimento ({len(files)} file in: {'; '.join(cartelle)})")
+    mappa, usati, conflitti = {}, [], set()
+    for f in files:
+        imp = leggi_import(f)
+        nome = os.path.relpath(f, CARTELLA_IMPORT) if f.lower().startswith(CARTELLA_IMPORT.lower()) else f
+        if not imp:
+            print(f"  - {nome}: nessuna riga INSERIRE, non serve")
+            continue
+        m, esito, dettagli = mappa_da_import(imp, scegli_unione(imp, unioni), nodi_export)
+        print(f"  {'+' if m else '-'} {nome}: {esito}")
+        for d in dettagli:
+            print(d)
+        if m:
+            usati.append(os.path.basename(f))
+            for k, v in m.items():
+                if k in mappa and mappa[k] != v:
+                    conflitti.add(k)
+                mappa.setdefault(k, v)
+    for k in conflitti:
+        mappa.pop(k, None)
+    if conflitti:
+        print(f"  ATTENZIONE: {len(conflitti)} nuovi collegati a codici diversi da due IMPORT: lasciati fuori ({', '.join(sorted(conflitti))})")
+    print(f"Totale: {len(mappa)} postazioni/asset creati nell'app ricollegati ai codici MAINSIM." if mappa else
+          "Nessun ricollegamento: nessun IMPORT del censimento risulta caricato in questo export.")
+    return mappa, usati
 
 
 def main():
     args = sys.argv[1:]
-    f_import, chiedi_import = None, True
+    f_import, no_import = None, False
     if "--import" in args:
         i = args.index("--import"); f_import = args[i + 1]; del args[i:i + 2]
     if "--no-import" in args:
-        args.remove("--no-import"); chiedi_import = False
+        args.remove("--no-import"); no_import = True
     interattivo = len(args) == 0 or len(args) == 1
 
     src = args[0] if args else scegli_file("Scegli l'export ASSET di MAINSIM", os.path.abspath(CARTELLA_EXPORT))
@@ -234,18 +305,7 @@ def main():
         if n.get("prt") not in codici:
             n.pop("prt", None)
 
-    if f_import is None and chiedi_import and interattivo and chiedi(
-            "Verifiche dei nuovi asset",
-            "Questo export viene dopo il caricamento in MAINSIM di un file IMPORT del censimento?\n\n"
-            "Sì: scegli quel file IMPORT e ricollego le verifiche delle postazioni e degli asset creati nell'app.\n"
-            "No: file dati senza ricollegamento."):
-        f_import = scegli_file("Scegli il file IMPORT caricato in MAINSIM", leggi_conf().get("cartella_import") or CARTELLA_IMPORT, obbligatorio=False)
-    mappa = {}
-    if f_import:
-        print("IMPORT usato:", os.path.abspath(f_import))
-        salva_conf(cartella_import=os.path.dirname(os.path.abspath(f_import)))
-        mappa, msg = calcola_mappa(f_import, nodi)
-        print("\n".join(msg))
+    mappa, usati = ({}, []) if no_import else cerca_mappa(nodi, f_import)
 
     dati = {
         "formato": "censimento-mainsim/1",
@@ -255,9 +315,10 @@ def main():
     }
     if mappa:
         dati["mappa"] = mappa
-        dati["mappa_da"] = os.path.basename(f_import)
+        dati["mappa_da"] = usati
     os.makedirs(out_dir, exist_ok=True)
-    salva_conf(cartella_output=os.path.abspath(out_dir))
+    if interattivo:
+        salva_conf(cartella_output=os.path.abspath(out_dir))
     nome = "dati_censimento_" + datetime.date.today().strftime("%Y%m%d") + ".json"
     dest = os.path.abspath(os.path.join(out_dir, nome))
     with open(dest, "w", encoding="utf-8") as f:
