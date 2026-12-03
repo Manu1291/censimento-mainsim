@@ -11,7 +11,7 @@ Poi, senza domande, cerca i file IMPORT del censimento già caricati in MAINSIM,
 verifiche fatte sulle postazioni e sugli asset creati nell'app. Nell'app hanno un codice provvisorio
 (N-...); MAINSIM, all'import, assegna i codici _ms_code veri in sequenza, nello stesso ordine delle
 righe INSERIRE. Il tool esamina gli *.xlsx con "import" nel nome in "Piani gestione macchine critiche"
-e nel suo #OLD: scarta quelli senza righe INSERIRE e quelli che non corrispondono ai codici nuovi
+e in tutte le sue sottocartelle tranne backup (#OLD, Export applicazione, ...): scarta quelli senza righe INSERIRE e quelli che non corrispondono ai codici nuovi
 dell'export (padre di ogni riga), e per i buoni usa il "MODIFICHE UNITE ....json" da cui sono nati.
 La corrispondenza codice provvisorio -> codice MAINSIM va nel file dati come "mappa"; l'app la usa
 per ricollegare le verifiche, anche se in MAINSIM la descrizione è stata cambiata.
@@ -120,12 +120,19 @@ def leggi_asset(percorso):
 # ---------- corrispondenza codici provvisori dell'app -> codici MAINSIM ----------
 
 def cartelle_import():
-    """Dove cercare i file IMPORT del censimento: la cartella di lavoro e il suo archivio #OLD."""
-    c = [CARTELLA_IMPORT, os.path.join(CARTELLA_IMPORT, "#OLD")]
-    ultima = leggi_conf().get("cartella_import")
-    if ultima and os.path.abspath(ultima) not in map(os.path.abspath, c):
-        c.append(ultima)
-    return [x for x in c if os.path.isdir(x)]
+    """Dove cercare i file IMPORT e i MODIFICHE UNITE: "Piani gestione macchine critiche" con tutte
+    le sottocartelle (#OLD, Export applicazione, ...), tranne i backup."""
+    return [CARTELLA_IMPORT] if os.path.isdir(CARTELLA_IMPORT) else []
+
+
+def cerca_file(cartelle, schema):
+    out = set()
+    for c in cartelle:
+        for f in glob.glob(os.path.join(glob.escape(c), "**", schema), recursive=True):
+            parti = {x.lower() for x in os.path.relpath(f, c).split(os.sep)[:-1]}
+            if "backup" not in parti and not os.path.basename(f).startswith("~$"):
+                out.add(os.path.abspath(f))
+    return sorted(out)
 
 
 def stato_finale(unione):
@@ -154,16 +161,15 @@ def tpl_da_unione(unione, st):
 
 def carica_unioni(cartelle):
     out = []
-    for c in cartelle:
-        for f in glob.glob(os.path.join(c, "MODIFICHE UNITE*.json")):
-            try:
-                u = json.load(open(f, encoding="utf-8"))
-            except Exception:
-                continue
-            if u.get("formato") != "censimento-mainsim-unione/1":
-                continue
-            st = stato_finale(u)
-            out.append({"file": f, "tpl": tpl_da_unione(u, st), "st": st})
+    for f in cerca_file(cartelle, "MODIFICHE UNITE*.json"):
+        try:
+            u = json.load(open(f, encoding="utf-8"))
+        except Exception:
+            continue
+        if u.get("formato") != "censimento-mainsim-unione/1":
+            continue
+        st = stato_finale(u)
+        out.append({"file": f, "tpl": tpl_da_unione(u, st), "st": st})
     return out
 
 
@@ -240,10 +246,10 @@ def cerca_mappa(nodi_export, forzato=None):
         files = [forzato]
         cartelle = [os.path.dirname(os.path.abspath(forzato))] + cartelle
     else:
-        files = sorted({os.path.abspath(f) for c in cartelle for f in glob.glob(os.path.join(c, "*.xlsx"))
-                        if "import" in os.path.basename(f).lower() and not os.path.basename(f).startswith("~$")})
+        files = [f for f in cerca_file(cartelle, "*.xlsx") if "import" in os.path.basename(f).lower()]
     unioni = carica_unioni(cartelle)
-    print(f"\nRicerca dei file IMPORT del censimento ({len(files)} file in: {'; '.join(cartelle)})")
+    print(f"\nRicerca dei file IMPORT del censimento in {'; '.join(cartelle)} e sottocartelle (tranne backup): "
+          f"{len(files)} file IMPORT, {len(unioni)} file MODIFICHE UNITE")
     mappa, usati, conflitti = {}, [], set()
     for f in files:
         imp = leggi_import(f)

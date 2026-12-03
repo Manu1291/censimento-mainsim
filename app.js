@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 40, data: "03/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 41, data: "03/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -122,10 +122,10 @@ function fotografaBase() {
   const B = S.base || {}, fantasma = (ms) => !S.nodi.has(ms) && !!nuovi[ms];
   for (const [k, L] of [["ver", ver], ["manc", manc]]) for (const x of B[k] || []) if (fantasma(x[0]) && !L.some((y) => y[0] === x[0])) L.push(x);
   for (const p of B.postOk || []) if (fantasma(p) && !postOk.includes(p)) postOk.push(p);
-  return { ver, manc, postOk, rinv, nuovi };
+  return { ver, manc, postOk, rinv, nuovi, riv: { ...(B.riv || {}) } };
 }
 function rimappaBase(dati) {
-  const B = S.base; if (!B || !Object.keys(B.nuovi || {}).length) return 0;
+  const B = S.base; if (!B || !Object.keys(B.nuovi || {}).length) return new Map();
   const N = (x) => String(x || "").trim().toUpperCase().replace(/\s+/g, " ");
   const map = new Map(), usati = new Set();
   // 1. corrispondenza esatta scritta da crea_dati.py (codici assegnati da MAINSIM alle righe INSERIRE)
@@ -161,8 +161,13 @@ function rimappaBase(dati) {
   const resto = {};
   for (const [ms, d] of Object.entries(B.nuovi)) if (!map.has(ms)) resto[ms] = { ...d, prt: m(d.prt) };
   B.nuovi = resto;
+  // un "arrivato" che ora risulta essere un nuovo creato nell'app (appena ricollegato) non è un cambiamento di MAINSIM
+  const ricollegati = new Set(map.values());
+  if (B.riv) B.riv = Object.fromEntries(Object.entries(B.riv)
+    .map(([p, r]) => [m(p), { ...r, entrati: r.entrati.map(m).filter((x) => !ricollegati.has(x)), usciti: r.usciti.map(m) }])
+    .filter(([, r]) => r.entrati.length || r.usciti.length));
   idb.set("base", B);
-  return map.size;
+  return map;
 }
 // Aggiunge i controlli acquisiti di un file (export di un collega) a quelli di questo telefono.
 // Un asset già approvato o segnato mancante qui non viene toccato. Con applica=false conta soltanto.
@@ -178,11 +183,44 @@ function unisciBase(fb, applica) {
   const n = add.ver.length + add.manc.length + add.postOk.length + add.rinv.length;
   if (applica && n) {
     S.base = { ver: (B.ver || []).concat(add.ver), manc: (B.manc || []).concat(add.manc), postOk: (B.postOk || []).concat(add.postOk),
-      rinv: (B.rinv || []).concat(add.rinv), nuovi: { ...(fb.nuovi || {}), ...(B.nuovi || {}) } };
+      rinv: (B.rinv || []).concat(add.rinv), nuovi: { ...(fb.nuovi || {}), ...(B.nuovi || {}) }, riv: { ...(fb.riv || {}), ...(B.riv || {}) } };
     idb.set("base", S.base);
     if (S.dati && Object.keys(S.base.nuovi).some((ms) => !S.nodi.has(ms))) rimappaBase(S.dati);
   }
   return n;
+}
+// Contenuto delle postazioni verificate prima di caricare un nuovo file dati
+function fotoPostazioni() {
+  const out = {};
+  if (S.dati) for (const p of S.postOk) out[p] = attesi(p).map((x) => x.ms);
+  return out;
+}
+// Dopo il caricamento: le postazioni verificate in cui MAINSIM ha aggiunto o tolto asset vanno riverificate
+function confrontaPostazioni(prima, map, fonte) {
+  const m = (x) => map.get(x) ?? x;
+  let n = 0;
+  for (const [p0, lista] of Object.entries(prima)) {
+    const p = m(p0);
+    if (!S.nodi.has(p)) continue;
+    const ora = attesi(p).map((x) => x.ms), oraS = new Set(ora), primaS = new Set(lista.map(m));
+    const entrati = ora.filter((x) => !primaS.has(x));
+    const usciti = [...primaS].filter((x) => !oraS.has(x) && !String(x).startsWith("N-"));   // N- non ricollegati: non sono usciti
+    if (!entrati.length && !usciti.length) continue;
+    if (!S.base) S.base = { ver: [], manc: [], postOk: [], rinv: [], nuovi: {} };
+    const r = (S.base.riv ||= {})[p] || { entrati: [], usciti: [] };
+    S.base.riv[p] = { entrati: [...new Set(r.entrati.concat(entrati))], usciti: [...new Set(r.usciti.concat(usciti))], fonte };
+    n++;
+  }
+  if (n) idb.set("base", S.base);
+  return n;
+}
+function daRiverificare(p) { return !!(S.base?.riv?.[p] && S.postOk.has(p)); }
+function boxRiverifica(p) {
+  const r = S.base?.riv?.[p]; if (!r || !S.postOk.has(p)) return "";
+  const elenco = (L) => L.map((ms) => esc(etichetta(ms))).join(", ");
+  return `<div class="anom-box"><b>Da riverificare:</b> dopo la verifica il contenuto è cambiato in MAINSIM${r.fonte ? " (" + esc(r.fonte) + ")" : ""}.
+    ${r.entrati.length ? `<br>Arrivati: ${elenco(r.entrati)}` : ""}${r.usciti.length ? `<br>Usciti: ${elenco(r.usciti)}` : ""}
+    <br>Controlla e premi di nuovo "Postazione verificata".</div>`;
 }
 async function svuotaModifiche() {
   S.base = fotografaBase(); await idb.set("base", S.base);
@@ -1026,7 +1064,7 @@ function apriPostazione(ms) {
 }
 function contaPostazioni() {
   let tot = 0, ok = 0;
-  for (const n of S.nodi.values()) if (isPost(n) && !(S.figli.get(n.ms) || []).some((c) => isPost(S.nodi.get(c)))) { tot++; if (S.postOk.has(n.ms)) ok++; }
+  for (const n of S.nodi.values()) if (isPost(n) && !(S.figli.get(n.ms) || []).some((c) => isPost(S.nodi.get(c)))) { tot++; if (S.postOk.has(n.ms) && !daRiverificare(n.ms)) ok++; }
   return { tot, ok };
 }
 
@@ -1213,10 +1251,11 @@ function renderPost(app) {
       <h1>${strutt ? (p.art ? `<span class="code">${esc(p.art)}</span> ` : "") : `<span class="code">${esc(p.art || "senza codice")}</span> `}${esc(p.t)}</h1>
       <p class="row" style="margin-top:6px">
         ${strutt ? `<span class="pill">${esc(p.cls)}</span>` : ""}
-        ${S.postOk.has(S.post) ? `<span class="pill ok">Postazione verificata</span>` : ""}
+        ${daRiverificare(S.post) ? `<span class="pill anom">Da riverificare</span>` : S.postOk.has(S.post) ? `<span class="pill ok">Postazione verificata</span>` : ""}
         ${p.nuovo ? `<span class="pill new">Nuova · da creare</span>` : ""}
         <span class="pill ok">${ok} approvati</span><span class="pill miss">${miss} mancanti</span><span class="pill">${daFare} da verificare</span>
       </p>
+      ${boxRiverifica(S.post)}
       ${boxAnomalie(S.post)}
       ${S.note.get(S.post) ? `<p class="nota" style="margin-top:8px"><b>Nota postazione:</b> ${esc(S.note.get(S.post))}</p>` : ""}
     </div>
@@ -1245,7 +1284,7 @@ function renderPost(app) {
       <button class="btn" data-act="aggiungi-esistente">Aggiungi asset già in MAINSIM</button>
       <button class="btn" data-act="nuovo-asset">Aggiungi asset non in MAINSIM</button>
       ${daFare && !strutt ? `<button class="btn danger" data-act="tutti-mancanti">Segna i ${daFare} non verificati come mancanti</button>` : ""}
-      ${strutt ? "" : `<button class="btn primary" data-act="post-ok"${S.postOk.has(S.post) ? " disabled" : ""}>Postazione verificata</button>`}
+      ${strutt ? "" : `<button class="btn primary" data-act="post-ok"${S.postOk.has(S.post) && !daRiverificare(S.post) ? " disabled" : ""}>Postazione verificata</button>`}
       ${S.daAlbero ? `<button class="btn" data-act="torna-albero">Torna all'albero</button>` : `<button class="btn" data-act="home">Chiudi ${strutt ? "" : "postazione"}</button>`}
     </div>`;
 }
@@ -1302,7 +1341,7 @@ function risultatiCerca() {
   }
   out.sort((a, b) => (isPost(b) - isPost(a)) || percorso(a.ms).localeCompare(percorso(b.ms), "it") || String(a.art).localeCompare(String(b.art)));
   $("#c-res").innerHTML = out.map((n) => `<button class="item ${S.postOk.has(n.ms) ? "s-ok" : ""}" data-${isPost(n) ? "post" : "asset"}="${esc(n.ms)}">
-      <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${isPost(n) ? `<span class="pill${S.postOk.has(n.ms) ? " ok" : ""}">${S.postOk.has(n.ms) ? "Verificata" : "Postazione"}</span>` : ""}${n.nuovo ? `<span class="pill new">Nuovo · da creare</span>` : ""}
+      <span class="t"><span class="code">${esc(n.art || "—")}</span> ${esc(n.t)}</span>${isPost(n) ? `<span class="pill${daRiverificare(n.ms) ? " anom" : S.postOk.has(n.ms) ? " ok" : ""}">${daRiverificare(n.ms) ? "Da riverificare" : S.postOk.has(n.ms) ? "Verificata" : "Postazione"}</span>` : ""}${n.nuovo ? `<span class="pill new">Nuovo · da creare</span>` : ""}
       <span class="sub">${esc(percorso(n.ms))}</span></button>`).join("") || `<p class="muted">Nessun risultato per "${esc(S.cerca.trim())}".</p>
       <div class="row"><button class="btn grow" data-act="cerca-pulisci">Cancella ricerca</button><button class="btn grow" data-act="home">Indietro</button></div>`;
 }
@@ -1400,7 +1439,7 @@ function renderAlbero(app) {
       ${n.nuovo ? `<span class="pill new">Nuovo · da creare</span>` : !aperto && nuovi.get(ms) ? `<span class="pill new">${nuovi.get(ms)} nuovi</span>` : ""}
       ${pillAnomalie(ms) || (!aperto && anom.get(ms) ? `<span class="pill anom">⚠ ${anom.get(ms)}</span>` : "")}
       ${!n.nuovo && spostati.has(ms) ? `<span class="pill move">Spostato</span>` : ""}
-      ${isPost(n) && S.postOk.has(ms) ? `<span class="pill ok">✓</span>` : ""}
+      ${isPost(n) && S.postOk.has(ms) ? (daRiverificare(ms) ? `<span class="pill anom">⟳ riverificare</span>` : `<span class="pill ok">✓</span>`) : ""}
     </div>`);
     if (aperto) for (const c of figliOrdinati(ms)) riga(c, liv + 1);   // anche col filtro attivo i rami si aprono/chiudono a mano
   };
@@ -1532,11 +1571,14 @@ async function importa(file) {
     }
     if (d.formato !== "censimento-mainsim/1" || !Array.isArray(d.nodi)) throw new Error("formato");
     const carica = async (svuota) => {
+      const prima = fotoPostazioni();
       if (svuota) await svuotaModifiche();
       S.dati = d; S._anomBase = null; await idb.set("dati", d);
-      const coll = rimappaBase(d);
-      ricostruisci(); aggiornaSync(); S.view = "home"; render();
-      toast("Caricati " + d.nodi.length + " asset" + (svuota ? ", modifiche svuotate (verifiche mantenute)" : S.mod.length ? ", tenute " + S.mod.length + " modifiche" : "") + (coll ? " · " + coll + " nuovi ricollegati" : ""));
+      const map = rimappaBase(d);
+      ricostruisci();
+      const riv = confrontaPostazioni(prima, map, d.fonte);
+      aggiornaSync(); S.view = "home"; render();
+      toast("Caricati " + d.nodi.length + " asset" + (svuota ? ", modifiche svuotate (verifiche mantenute)" : S.mod.length ? ", tenute " + S.mod.length + " modifiche" : "") + (map.size ? " · " + map.size + " nuovi ricollegati" : "") + (riv ? " · " + riv + " postazioni da riverificare" : ""));
       if (S.inAttesa) { const x = S.inAttesa; S.inAttesa = null; proponiUnione(x.d, x.nomeFile); }
     };
     // Nuovo file dati con modifiche sul telefono: di solito le modifiche sono già state importate in MAINSIM
@@ -2047,7 +2089,9 @@ document.addEventListener("click", async (e) => {
     case "esporta-menu": menuEsporta(); break;
     case "home": S.view = "home"; S.post = null; S.daAlbero = false; render(); break;
     case "torna-albero": S.view = "albero"; S.post = null; S.daAlbero = false; render(); window.scrollTo(0, S.alberoY || 0); break;
-    case "post-ok": await registra({ tipo: "postazione_verificata", post: S.post }); toast("Postazione verificata"); render(); break;
+    case "post-ok":
+      if (S.base?.riv?.[S.post]) { delete S.base.riv[S.post]; await idb.set("base", S.base); }
+      await registra({ tipo: "postazione_verificata", post: S.post }); toast("Postazione verificata"); render(); break;
     case "tutti-mancanti":
       apriSheet(`<h1>Segnare come mancanti?</h1><p>Tutti gli asset di questa postazione non ancora verificati verranno segnati come mancanti.</p>
         <div class="actions"><button class="btn danger" data-act="si">Sì, segna mancanti</button><button class="btn" data-act="no">Annulla</button></div>`, async (a) => {
