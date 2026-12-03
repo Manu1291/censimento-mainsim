@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 38, data: "03/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 39, data: "03/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1322,8 +1322,39 @@ function contiAlbero() {
 function apriRamiNuovi() { apriRamiFiltro("nuovi"); }
 function apriRamiFiltro(f) {
   const AN = anomaliePerNodo();
-  S.alberoAperti = new Set();
+  S.alberoAperti = new Set(); S.alberoLiv = undefined;
   for (const n of S.nodi.values()) if (f === "anom" ? AN.has(n.ms) : n.nuovo) { let p = n.prt, g = 0; while (p && g++ < 40) { S.alberoAperti.add(p); p = S.nodi.get(p)?.prt; } }
+}
+/* Apertura per livelli: livello L = si vedono i nodi fino alla profondità L (radici = 0). */
+function profonditaAlbero() {
+  const d = new Map();
+  const vis = (ms, l) => { if (d.has(ms)) return; d.set(ms, l); for (const c of S.figli.get(ms) || []) vis(c, l + 1); };
+  for (const r of radiciAlbero()) vis(r, 0);
+  return d;
+}
+function apriFinoA(L) {
+  const d = profonditaAlbero();
+  S.alberoLiv = L;
+  S.alberoAperti = new Set([...d].filter(([ms, l]) => l < L && (S.figli.get(ms) || []).length).map(([ms]) => ms));
+}
+function livelloAttuale() {
+  // livello raggiunto con le aperture fatte a mano: il nodo aperto più profondo + 1
+  const d = profonditaAlbero(); let L = 0;
+  for (const ms of S.alberoAperti || []) if (d.has(ms)) L = Math.max(L, d.get(ms) + 1);
+  return L;
+}
+function apriFinoPostazioni() {
+  // apre sedi, reparti, linee e categorie fino a mostrare le postazioni, chiuse
+  S.alberoLiv = "post";
+  S.alberoAperti = new Set();
+  // una postazione dentro un'altra postazione resta nascosta: la postazione esterna non si apre
+  for (const n of S.nodi.values()) if (isPost(n)) { let p = n.prt, g = 0; while (p && g++ < 40) { if (!isPost(S.nodi.get(p))) S.alberoAperti.add(p); p = S.nodi.get(p)?.prt; } }
+}
+function livelliAlbero() {
+  // per ogni profondità la classe più frequente, per dare un nome ai livelli
+  const d = profonditaAlbero(), cl = [];
+  for (const [ms, l] of d) { (cl[l] = cl[l] || new Map()); const c = S.nodi.get(ms)?.cls || "—"; cl[l].set(c, (cl[l].get(c) || 0) + 1); }
+  return cl.map((m) => [...m].sort((a, b) => b[1] - a[1])[0][0]);
 }
 function renderAlbero(app) {
   const { tot, nuovi, anom } = contiAlbero();
@@ -1333,7 +1364,9 @@ function renderAlbero(app) {
   const segnato = (ms) => (F === "nuovi" ? S.nodi.get(ms).nuovo || nuovi.get(ms) : F === "anom" ? AN.has(ms) || anom.get(ms) : true);
   const spostati = new Set(S.mod.filter((m) => m.tipo === "sposta").map((m) => m.ms));
   const totNuovi = [...S.nodi.values()].filter((n) => n.nuovo).length;
-  if (!S.alberoAperti) S.alberoAperti = new Set(radiciAlbero());
+  if (!S.alberoAperti) { S.alberoAperti = new Set(radiciAlbero()); S.alberoLiv = 1; }
+  const LIV = livelliAlbero();
+  const L = typeof S.alberoLiv === "number" ? S.alberoLiv : livelloAttuale();
   const righe = [];
   const riga = (ms, liv) => {
     const n = S.nodi.get(ms);
@@ -1365,6 +1398,15 @@ function renderAlbero(app) {
       <button class="btn grow${F === "nuovi" ? " primary" : ""}" data-act="albero-nuovi"${totNuovi ? "" : " disabled"}>${F === "nuovi" ? "Mostra tutto" : `Solo i nuovi (${totNuovi})`}</button>
       <button class="btn grow${F === "anom" ? " primary" : ""}" data-act="albero-anom"${totAnom ? "" : " disabled"}>${F === "anom" ? "Mostra tutto" : `Solo anomalie (${totAnom})`}</button>
       ${S.alberoAperti.size ? `<button class="btn grow" data-act="albero-chiudi">Chiudi tutto</button>` : `<button class="btn grow" data-act="albero-apri">Apri tutto</button>`}
+    </div>
+    <div class="row livelli">
+      <button class="btn" data-act="liv-meno"${L === 0 ? " disabled" : ""} aria-label="Un livello in meno">− Livello</button>
+      <select id="liv-sel" class="grow" aria-label="Apri fino a">
+        <option value=""${S.alberoLiv === undefined || S.alberoLiv === null ? " selected" : ""} disabled>Apri fino a…</option>
+        <option value="post"${S.alberoLiv === "post" ? " selected" : ""}>Fino alle postazioni</option>
+        ${LIV.map((c, l) => l ? `<option value="${l}"${S.alberoLiv === l ? " selected" : ""}>Livello ${l} · ${esc(c)}</option>` : "").join("")}
+      </select>
+      <button class="btn" data-act="liv-piu"${L >= LIV.length - 1 ? " disabled" : ""} aria-label="Un livello in più">+ Livello</button>
     </div>
     <div class="albero" id="albero">${righe.join("") || `<p class="muted">Nessun nodo.</p>`}</div>`;
 }
@@ -1925,7 +1967,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.anomApri) return apriAnomalia(t.dataset.anomApri);
   if (t.dataset.albero) {
     const ms = t.dataset.albero, y = t.getBoundingClientRect().top;
-    S.alberoAperti.has(ms) ? S.alberoAperti.delete(ms) : S.alberoAperti.add(ms);
+    S.alberoAperti.has(ms) ? S.alberoAperti.delete(ms) : S.alberoAperti.add(ms); S.alberoLiv = undefined;
     render();
     // tiene la riga toccata allo stesso punto dello schermo
     const el = document.querySelector(`.nodo-freccia[data-albero="${CSS.escape(ms)}"]`);
@@ -1971,8 +2013,12 @@ document.addEventListener("click", async (e) => {
       S.alberoFiltro = S.alberoFiltro === f ? "" : f; if (S.alberoFiltro) apriRamiFiltro(f); render(); break;
     }
     // un solo pulsante: "Chiudi tutto" lascia solo le sedi chiuse, "Apri tutto" apre ogni ramo fino all'ultimo PN
-    case "albero-chiudi": S.alberoAperti = new Set(); render(); break;
-    case "albero-apri": S.alberoAperti = new Set([...S.figli.keys()].filter((k) => S.nodi.has(k))); render(); break;
+    case "albero-chiudi": S.alberoAperti = new Set(); S.alberoLiv = 0; render(); break;
+    case "albero-apri": S.alberoAperti = new Set([...S.figli.keys()].filter((k) => S.nodi.has(k))); S.alberoLiv = null; render(); break;
+    case "liv-piu": case "liv-meno": {
+      const L = typeof S.alberoLiv === "number" ? S.alberoLiv : livelloAttuale();
+      apriFinoA(Math.max(0, Math.min(livelliAlbero().length - 1, L + (t.dataset.act === "liv-piu" ? 1 : -1)))); render(); break;
+    }
     case "ultima": apriPostazione(S.conf.ultima); break;
     case "nuova-post": formNuovaPostazione(""); break;
     case "nuovo-asset": formNuovoAsset(""); break;
@@ -2000,6 +2046,12 @@ document.addEventListener("click", async (e) => {
         });
       break;
   }
+});
+document.addEventListener("change", (e) => {
+  if (e.target.id !== "liv-sel") return;
+  const v = e.target.value;
+  if (v === "post") apriFinoPostazioni(); else if (v) apriFinoA(Number(v));
+  render();
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "h-op") { S.conf.operatore = e.target.value.trim(); idb.set("conf", S.conf); }
