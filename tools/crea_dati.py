@@ -27,8 +27,12 @@ import glob
 import json
 import os
 import sys
+import warnings
 
 import openpyxl
+
+# Avvisi innocui di openpyxl sugli export MAINSIM (stile mancante, convalida dati): non sono errori.
+warnings.filterwarnings("ignore", module="openpyxl")
 
 COLONNE = {
     "ms": "_ms_code",
