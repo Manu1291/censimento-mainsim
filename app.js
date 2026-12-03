@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 36, data: "02/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 37, data: "03/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -102,12 +102,71 @@ function calcolaSospesi(mod) {
   return { sospesi, scartati };
 }
 
+/* ---------- stato acquisito ----------
+   Svuotando le modifiche (dopo l'import in MAINSIM) asset approvati, mancanti, postazioni verificate e anomalie rinviate
+   restano: passano in S.base (IndexedDB "base"), che non si esporta come modifiche e viaggia solo nel file completo.
+   Gli asset/postazioni nuovi (ms "N-...") vengono ricollegati ai nodi veri al primo file dati che li contiene. */
+function fotografaBase() {
+  const ver = [...S.verificati], manc = [...S.mancanti], postOk = [...S.postOk], rinv = [...S.rinviate];
+  const nuovi = { ...(S.base?.nuovi || {}) };
+  const tieni = (ms) => {
+    while (ms && String(ms).startsWith("N-") && !nuovi[ms]) {
+      const n = S.nodi.get(ms); if (!n) return;
+      nuovi[ms] = { art: n.art || "", t: n.t || "", cls: n.cls || "", prt: n.prt || "", s: n.s || "" };
+      ms = n.prt;
+    }
+  };
+  for (const [ms, p] of ver.concat(manc)) { tieni(ms); tieni(p); }
+  for (const p of postOk) tieni(p);
+  return { ver, manc, postOk, rinv, nuovi };
+}
+function rimappaBase(dati) {
+  const B = S.base; if (!B || !Object.keys(B.nuovi || {}).length) return 0;
+  const N = (x) => String(x || "").trim().toUpperCase().replace(/\s+/g, " ");
+  const map = new Map(), usati = new Set();
+  for (let giro = 0, fatto = true; fatto && giro < 10; giro++) {
+    fatto = false;
+    const gruppi = new Map();   // chiave -> ms nuovi ancora da collegare
+    for (const [ms, d] of Object.entries(B.nuovi)) {
+      if (map.has(ms)) continue;
+      const prt = String(d.prt).startsWith("N-") ? map.get(d.prt) : d.prt;
+      if (!d.art && !prt) continue;   // padre nuovo non ancora collegato: al giro dopo
+      const k = d.art && !/^N-/.test(d.art) ? "A|" + N(d.art) : "T|" + prt + "|" + N(d.t) + "|" + N(d.s);
+      if (!gruppi.has(k)) gruppi.set(k, []); gruppi.get(k).push(ms);
+    }
+    for (const [k, lista] of gruppi) {
+      const [tipo, a, b, c] = k.split("|");
+      const cand = dati.nodi.filter((n) => !usati.has(n.ms) && (tipo === "A" ? N(n.art) === a : n.prt === a && N(n.t) === b && (!c || N(n.s) === c)));
+      if (cand.length !== lista.length) continue;   // ambiguo: meglio non collegare
+      lista.sort(); cand.sort((x, y) => String(x.ms).localeCompare(String(y.ms)));
+      lista.forEach((ms, i) => { map.set(ms, cand[i].ms); usati.add(cand[i].ms); fatto = true; });
+    }
+  }
+  const m = (x) => String(x).startsWith("N-") ? map.get(x) : x;
+  const ok = (...xs) => xs.every((x) => x !== undefined);
+  B.ver = B.ver.map(([a, p]) => [m(a), m(p)]).filter((x) => ok(...x));
+  B.manc = B.manc.map(([a, p]) => [m(a), m(p)]).filter((x) => ok(...x));
+  B.postOk = B.postOk.map(m).filter((x) => x !== undefined);
+  B.nuovi = {};   // collegati o non più ritrovabili: i nuovi senza riscontro nel file dati si perdono
+  idb.set("base", B);
+  return map.size;
+}
+async function svuotaModifiche() {
+  S.base = fotografaBase(); await idb.set("base", S.base);
+  S.mod = []; await idb.set("mod", S.mod); S.conf.esportato = 0; idb.set("conf", S.conf);
+}
+
 function ricostruisci() {
   S.nodi = new Map();
   for (const n of S.dati?.nodi || []) S.nodi.set(n.ms, { ...n });
   const { sospesi, scartati } = calcolaSospesi(S.mod);
   S.sospesi = [...sospesi.values()];
   S.verificati = new Map(); S.mancanti = new Map(); S.postOk = new Set(); S.rinviate = new Set(); S.note = new Map();
+  const B = S.base || {};   // stato di verifica acquisito prima dell'ultimo "Svuota modifiche"
+  for (const [ms, p] of B.ver || []) S.verificati.set(ms, p);
+  for (const [ms, p] of B.manc || []) S.mancanti.set(ms, p);
+  for (const p of B.postOk || []) S.postOk.add(p);
+  for (const k of B.rinv || []) S.rinviate.add(k);
   S._anom = null;
   if (S.dati && !S._anomBase) S._anomBase = new Set(calcolaAnomalie(new Map(S.dati.nodi.map((n) => [n.ms, n]))).map((a) => a.k));
   for (const m of S.mod) {
@@ -1364,7 +1423,7 @@ async function esporta(completo) {
   const d = new Date(), pad = (x) => String(x).padStart(2, "0");
   const nome = `${completo ? "censimento_completo" : "modifiche_censimento"}_${(S.conf.operatore || "operatore").replace(/[^\w]+/g, "_")}_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.json`;
   const corpo = JSON.stringify({ formato: "censimento-mainsim-modifiche/1", fonte: S.dati.fonte, generato_dati: S.dati.generato,
-    operatore: S.conf.operatore || "", dispositivo: S.conf.dispositivo, esportato: ora(), modifiche: S.mod, ...(completo ? { dati: S.dati } : {}) }, null, completo ? 0 : 1);   // il completo senza rientri: è grande (tutti gli asset)
+    operatore: S.conf.operatore || "", dispositivo: S.conf.dispositivo, esportato: ora(), modifiche: S.mod, ...(completo ? { dati: S.dati, base: S.base || null } : {}) }, null, completo ? 0 : 1);   // il completo senza rientri: è grande (tutti gli asset)
   const file = new File([corpo], nome, { type: "application/json" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nome }); S.conf.esportato = S.mod.length; idb.set("conf", S.conf); return; }
@@ -1383,6 +1442,7 @@ async function importa(file) {
       if (completo && !S.dati) {
         // file completo su un telefono vuoto: dati e modifiche entrano insieme, non c'è niente da unire
         S.dati = d.dati; S._anomBase = null; await idb.set("dati", d.dati);
+        S.base = d.base || null; await idb.set("base", S.base);
         S.mod = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts).map((m) => ({ ...m, op: m.op || d.operatore || "" })).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
         await idb.set("mod", S.mod); S.conf.esportato = S.mod.length; idb.set("conf", S.conf);
         S.inAttesa = null; ricostruisci(); aggiornaSync(); S.view = "home"; render();
@@ -1392,10 +1452,11 @@ async function importa(file) {
     }
     if (d.formato !== "censimento-mainsim/1" || !Array.isArray(d.nodi)) throw new Error("formato");
     const carica = async (svuota) => {
-      if (svuota) { S.mod = []; await idb.set("mod", S.mod); S.conf.esportato = 0; idb.set("conf", S.conf); }
+      if (svuota) await svuotaModifiche();
       S.dati = d; S._anomBase = null; await idb.set("dati", d);
+      const coll = rimappaBase(d);
       ricostruisci(); aggiornaSync(); S.view = "home"; render();
-      toast("Caricati " + d.nodi.length + " asset" + (svuota ? ", modifiche svuotate" : S.mod.length ? ", tenute " + S.mod.length + " modifiche" : ""));
+      toast("Caricati " + d.nodi.length + " asset" + (svuota ? ", modifiche svuotate (verifiche mantenute)" : S.mod.length ? ", tenute " + S.mod.length + " modifiche" : "") + (coll ? " · " + coll + " nuovi ricollegati" : ""));
       if (S.inAttesa) { const x = S.inAttesa; S.inAttesa = null; proponiUnione(x.d, x.nomeFile); }
     };
     // Nuovo file dati con modifiche sul telefono: di solito le modifiche sono già state importate in MAINSIM
@@ -1403,7 +1464,7 @@ async function importa(file) {
     if (S.mod.length && S.dati) {
       const tutte = S.conf.esportato === S.mod.length;
       apriSheet(`<h1>Nuovo file dati</h1>
-        <p>Sul telefono ci sono <b>${S.mod.length} modifiche</b>. Se le hai già importate in MAINSIM e questo file viene dal nuovo export, svuotale: altrimenti vengono riapplicate e i nuovi asset compaiono doppi.</p>
+        <p>Sul telefono ci sono <b>${S.mod.length} modifiche</b>. Se le hai già importate in MAINSIM e questo file viene dal nuovo export, svuotale: altrimenti vengono riapplicate e i nuovi asset compaiono doppi. Asset approvati e postazioni verificate restano.</p>
         ${tutte ? "" : `<p class="anom-box"><b>Non hai esportato tutte le modifiche.</b> Se svuoti, quelle non esportate vanno perse: annulla ed esportale prima.</p>`}
         <div class="actions"><button class="btn danger" data-act="si">Svuota e carica</button><button class="btn" data-act="tieni">Tieni le modifiche</button><button class="btn" data-act="no">Annulla</button></div>`, async (a) => {
         chiudiSheet();
@@ -1540,7 +1601,7 @@ function proponiUnione(d, nomeFile) {
       } else toast("Unite " + nuove.length + " modifiche di " + (d.operatore || "file"));
     });
   async function sostituisci() {
-    if (d.dati && d.dati.formato === "censimento-mainsim/1" && Array.isArray(d.dati.nodi)) { S.dati = d.dati; S._anomBase = null; await idb.set("dati", d.dati); }
+    if (d.dati && d.dati.formato === "censimento-mainsim/1" && Array.isArray(d.dati.nodi)) { S.dati = d.dati; S._anomBase = null; await idb.set("dati", d.dati); S.base = d.base || null; await idb.set("base", S.base); }
     S.mod = d.modifiche.filter((m) => m && m.id && m.tipo && m.ts).map((m) => ({ ...m, op: m.op || d.operatore || "" }))
       .sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
     await idb.set("mod", S.mod);
@@ -1829,6 +1890,10 @@ document.addEventListener("click", async (e) => {
     const ms = t.dataset.annullaStato;
     const m = [...S.mod].reverse().find((x) => (x.tipo === "verifica" || x.tipo === "mancante") && x.ms === ms && x.post === S.post);
     if (m) return annulla(m.id);
+    if (S.base) {   // verifica acquisita prima dell'ultimo svuotamento
+      S.base.ver = (S.base.ver || []).filter(([x]) => x !== ms); S.base.manc = (S.base.manc || []).filter(([x]) => x !== ms);
+      await idb.set("base", S.base); ricostruisci(); render();
+    }
     return;
   }
   if (t.dataset.gruppo) { const g = t.dataset.gruppo; S.aperti.has(g) ? S.aperti.delete(g) : S.aperti.add(g); return render(); }
@@ -1856,6 +1921,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.anomRiprendi) {
     const m = S.mod.find((x) => x.tipo === "anomalia_rinviata" && x.chiave === t.dataset.anomRiprendi);
     if (m) return annulla(m.id);
+    if (S.base) { S.base.rinv = (S.base.rinv || []).filter((k) => k !== t.dataset.anomRiprendi); await idb.set("base", S.base); ricostruisci(); render(); }
     return;
   }
   if (t.dataset.asset) return schedaAsset(t.dataset.asset);
@@ -1902,9 +1968,9 @@ document.addEventListener("click", async (e) => {
         });
       break;
     case "svuota":
-      apriSheet(`<h1>Svuotare le modifiche?</h1><p>${S.conf.esportato === S.mod.length ? "Hai già esportato queste modifiche." : "<b>Non hai esportato tutte le modifiche.</b> Esportale prima, altrimenti vanno perse."}</p>
+      apriSheet(`<h1>Svuotare le modifiche?</h1><p>${S.conf.esportato === S.mod.length ? "Hai già esportato queste modifiche." : "<b>Non hai esportato tutte le modifiche.</b> Esportale prima, altrimenti vanno perse."} Asset approvati e postazioni verificate restano.</p>
         <div class="actions"><button class="btn danger" data-act="si">Svuota</button><button class="btn" data-act="no">Annulla</button></div>`, async (a) => {
-          if (a === "si") { S.mod = []; await idb.set("mod", S.mod); ricostruisci(); aggiornaSync(); }
+          if (a === "si") { await svuotaModifiche(); ricostruisci(); aggiornaSync(); }
           chiudiSheet(); render();
         });
       break;
@@ -1932,6 +1998,7 @@ $("#file-import").addEventListener("change", (e) => { const f = e.target.files[0
     await idb.open();
     S.dati = (await idb.get("dati")) || null;
     S.mod = (await idb.get("mod")) || [];
+    S.base = (await idb.get("base")) || null;
     S.conf = (await idb.get("conf")) || {};
   } catch (_) {
     toast("Memoria del browser non disponibile: le modifiche non verranno salvate", true);
