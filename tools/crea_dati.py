@@ -45,7 +45,9 @@ COLONNE = {
     "m": "Modello",
     "pr": "Produttore",
     "st": "Stato",
+    "tpl": "Template etichetta",   # serve all'app per riconoscere i master (anomalia PN)
 }
+FACOLTATIVE = {"Template etichetta"}   # assente negli export più vecchi: si va avanti senza
 ESCLUSI = {"Cancellato"}
 
 QUI = os.path.dirname(os.path.abspath(__file__))
@@ -302,7 +304,7 @@ def main():
 
     intest, righe = leggi_asset(src)
     for nome in COLONNE.values():
-        if nome not in intest:
+        if nome not in intest and nome not in FACOLTATIVE:
             sys.exit(f"Colonna obbligatoria mancante nell'export: '{nome}'")
     nodi = []
     for r in righe:

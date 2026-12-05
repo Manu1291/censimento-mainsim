@@ -361,7 +361,14 @@ const GRUPPI_ANOM = [
   ["classe", "Codice MAC ma classe non Macchinario", "Da correggere in MAINSIM (classe Macchinario)."],
   ["senza-art", "Asset senza codice ART sotto una postazione", "Etichettalo e scrivi il codice nelle note (il codice ART va inserito in MAINSIM)."],
   ["seriale", "Stesso seriale su asset diversi", "Leggi il seriale sugli oggetti e correggi quello sbagliato."],
+  ["master-zero", "PN del master senza lo 0 iniziale", "Il PN (campo Modello) dei master è di 11 cifre e inizia con 0: qui ne ha 10, lo zero si è perso. Controlla l'etichetta e correggi il Modello dalla scheda asset."],
+  ["master-pn", "PN del master non di 11 cifre", "Il PN (campo Modello) dei master è di 11 cifre e inizia con 0 (es. 05090200465). Leggilo sull'oggetto o sulla distinta e correggi il Modello."],
+  ["master-alfa", "PN del master non numerico (da confermare)", "Il PN dei master di solito è di 11 cifre che iniziano con 0. Questo è alfanumerico: per alcuni master (es. cablaggi) potrebbe essere una codifica diversa. Verifica e, se è giusto, rinvia l'anomalia."],
 ];
+const TPL_MASTER = /MASTER/i;   // "Template 50x25_Master", "Template 21x9_MASTER"
+// Master = attrezzatura con template etichetta MASTER; senza template (file dati vecchi, asset nuovi dell'app)
+// la descrizione deve iniziare con "MASTER". Gli EVB "...interfaccia A2B master" non sono master.
+function isMaster(n) { return n.cls === "Attrezzatura" && (n.tpl ? TPL_MASTER.test(n.tpl) : /^\s*MASTER\b/i.test(n.t || "")); }
 function calcolaAnomalie(nodi) {
   const figli = new Map();
   for (const n of nodi.values()) { if (!figli.has(n.prt)) figli.set(n.prt, []); figli.get(n.prt).push(n.ms); }
@@ -390,6 +397,12 @@ function calcolaAnomalie(nodi) {
     // aree ESD, impianti e strumenti condivisi stanno giustamente a livello di sede
     if (padre && padre.cls === "Sede" && (n.cls === "Attrezzatura" || n.cls === "Macchinario") && !/^AREA ESD/i.test(n.t || "")) add("sede", [n.ms], `${art || "senza codice"} – ${n.t || ""}`);
     if (art.startsWith("MAC") && n.cls && n.cls !== "Macchinario") add("classe", [n.ms], `${art} – ${n.t || ""} (classe ${n.cls})`);
+    if (isMaster(n)) {   // PN nel campo Modello, sempre letto come testo: 11 cifre che iniziano con 0
+      const pn = String(n.m || "").trim(), chi = `${art || "senza codice"} – ${n.t || ""}`;
+      if (/^[1-9]\d{9}$/.test(pn)) add("master-zero", [n.ms], `${chi}: ${pn} → 0${pn}`);
+      else if (/^\d+$/.test(pn) && !/^0\d{10}$/.test(pn)) add("master-pn", [n.ms], `${chi}: ${pn} (${pn.length} cifre)`);
+      else if (pn && !/^\d+$/.test(pn)) add("master-alfa", [n.ms], `${chi}: ${pn}`);
+    }
     if (!inPerimetro(n)) continue;
     const post = postDi(n);
     if (art.startsWith("MAC") && !post) add("mac-senza", [n.ms], `${art} – ${n.t || ""}`);
@@ -406,7 +419,7 @@ function anomalie() {
   if (!S._anom) S._anom = calcolaAnomalie(S.nodi);
   return S._anom;
 }
-const ANOM_BREVE = { "post-doppio": "Codice postazione doppio", "post-senza": "Postazione senza codice", "post-formato": "Codice non XX-000", "mac-senza": "MAC senza postazione", sede: "Appeso alla sede", "art-doppio": "Codice ART doppio", classe: "Classe errata", "senza-art": "Senza codice ART", seriale: "Seriale doppio" };
+const ANOM_BREVE = { "post-doppio": "Codice postazione doppio", "post-senza": "Postazione senza codice", "post-formato": "Codice non XX-000", "mac-senza": "MAC senza postazione", sede: "Appeso alla sede", "art-doppio": "Codice ART doppio", classe: "Classe errata", "senza-art": "Senza codice ART", seriale: "Seriale doppio", "master-zero": "PN master senza 0", "master-pn": "PN master non a 11 cifre", "master-alfa": "PN master da confermare" };
 // ms -> anomalie aperte (non rinviate) di quel nodo; si ricalcola insieme alle anomalie
 function anomaliePerNodo() {
   const A = anomalie();
