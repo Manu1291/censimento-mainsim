@@ -3,7 +3,7 @@
    Dati di partenza: file JSON creato da tools/crea_dati.py (export ASSET MAINSIM), importato sul telefono.
    Tutto resta sul dispositivo (IndexedDB). Le modifiche si esportano in un file JSON da cui si prepara l'import MAINSIM. */
 
-const APP_VERSIONE = { numero: 41, data: "03/12/2026" }; // impostata da tools/versione.py
+const APP_VERSIONE = { numero: 42, data: "05/12/2026" }; // impostata da tools/versione.py
 const STATI = ["In servizio", "Non in servizio", "Fuori servizio", "Dismesso"];
 const CLASSI_ASSET = ["Attrezzatura", "Macchinario", "Strumentazione", "PC", "Monitor"];
 const STRUTTURA = new Set(["Sede", "Dipartimento", "Linea di produzione", "Categoria", "Controllo Ambientale"]);
@@ -1073,6 +1073,10 @@ function render() {
   const cur = $("#cur-post");
   if (S.post && S.nodi.get(S.post)) { cur.hidden = false; cur.textContent = etichetta(S.post); } else cur.hidden = true;
   $("#fab-scan").hidden = !S.dati || S.view === "mod";
+  // Indietro nell'intestazione fissa: sempre a portata senza scorrere fino in fondo alla pagina
+  const back = $("#btn-back");
+  back.hidden = !S.dati || !["post", "cerca", "mod", "albero"].includes(S.view) || (S.view === "post" && !S.post);
+  back.title = S.view === "post" && S.daAlbero ? "Torna all'albero" : "Torna alla home";
   if (!S.dati) return renderVuoto(app);
   if (S.view === "post" && S.post) return renderPost(app);
   if (S.view === "cerca") return renderCerca(app);
@@ -2087,6 +2091,10 @@ document.addEventListener("click", async (e) => {
     case "esporta": esporta(); break;
     case "esporta-completo": esporta(true); break;
     case "esporta-menu": menuEsporta(); break;
+    case "indietro":   // pulsante dell'intestazione fissa: come i pulsanti in fondo alla pagina
+      if (S.view === "post" && S.daAlbero) { S.view = "albero"; S.post = null; S.daAlbero = false; render(); window.scrollTo(0, S.alberoY || 0); }
+      else { S.view = "home"; S.post = null; S.daAlbero = false; render(); window.scrollTo(0, 0); }
+      break;
     case "home": S.view = "home"; S.post = null; S.daAlbero = false; render(); break;
     case "torna-albero": S.view = "albero"; S.post = null; S.daAlbero = false; render(); window.scrollTo(0, S.alberoY || 0); break;
     case "post-ok":

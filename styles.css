@@ -44,6 +44,12 @@ button { cursor: pointer; }
   padding: calc(8px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) 8px max(14px, env(safe-area-inset-left, 0px));
   background: var(--accent); color: var(--accent-fg);
 }
+.back {
+  flex: none; background: rgb(255 255 255 / .16); color: inherit; border: 1px solid rgb(255 255 255 / .35);
+  border-radius: 8px; padding: 7px 12px; font-weight: 700; font-size: 15px; white-space: nowrap;
+}
+.back:active { background: rgb(255 255 255 / .3); }
+.back:not([hidden]) + .brand span:not(.logo) { display: none; }   /* su schermi stretti lascia spazio al nome postazione */
 .brand { display: flex; align-items: center; gap: 8px; background: none; border: 0; color: inherit; font-weight: 700; padding: 6px 0; }
 .logo { font-size: 20px; }
 .cur { flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .95; }
